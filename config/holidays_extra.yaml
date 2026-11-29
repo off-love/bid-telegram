@@ -1,0 +1,5 @@
+# 임시공휴일 및 브리핑 예외일 설정
+# holidays: 공휴일로 추가할 날짜 (YYYY-MM-DD: 사유)
+# force_send: 법정공휴일이어도 브리핑을 발송할 날짜 목록 (YYYY-MM-DD)
+holidays: {}
+force_send: []

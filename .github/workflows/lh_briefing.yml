@@ -1,0 +1,97 @@
+name: LH 지적확정측량 정기 브리핑
+
+on:
+  schedule:
+    # KST 평일 09:00 아침 브리핑 (08:43 1차, 08:52 백업)
+    - cron: '43 23 * * 0-4'
+    - cron: '52 23 * * 0-4'
+    # KST 평일 17:55 오후 브리핑 (17:33 1차, 17:46 백업)
+    - cron: '33 8 * * 1-5'
+    - cron: '46 8 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: '브리핑 슬롯'
+        required: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - AM
+          - PM
+      no_wait:
+        description: '목표 시각 대기 없이 즉시 실행'
+        required: false
+        type: boolean
+        default: true
+      dry_run:
+        description: '알림·저장 없이 브리핑 출력만 테스트'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lh-notice-briefing
+  cancel-in-progress: false
+
+jobs:
+  send-lh-briefing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Sync latest state
+        run: git pull --rebase origin "${{ github.ref_name }}"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run LH Briefing
+        id: lh_briefing
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SUPER_ADMIN_CHAT_ID: ${{ secrets.SUPER_ADMIN_CHAT_ID }}
+        run: |
+          args=(--mode briefing)
+          if [ -n "${{ inputs.slot }}" ]; then
+            args+=(--slot "${{ inputs.slot }}")
+          fi
+          if [ "${{ inputs.no_wait }}" = "true" ]; then
+            args+=(--no-wait)
+          fi
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python -m src.lh.main "${args[@]}"
+
+      - name: Commit LH state changes
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ -f data/lh_state.json ]; then
+            git add data/lh_state.json
+          fi
+          git diff --staged --quiet || git commit -m "chore: update lh briefing state [skip ci]"
+          for i in 1 2 3; do
+            git pull --rebase origin "${{ github.ref_name }}" && git push origin "HEAD:${{ github.ref_name }}" && exit 0
+            sleep $((i * 3))
+          done
+          exit 1
+
+      - name: Fail when LH briefing failed
+        if: steps.lh_briefing.outcome == 'failure'
+        run: exit 1

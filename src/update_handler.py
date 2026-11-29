@@ -31,6 +31,11 @@ from src.storage.admin_manager import (
     list_admins,
     remove_admin,
 )
+from src.lh.commands import (
+    format_lh_report_lines,
+    handle_lh_command,
+    is_lh_command,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +136,14 @@ def _send_help(chat_id: str) -> None:
         "/unsubscribe - 알림 구독 취소",
         "/keywords - 현재 검색 키워드 보기",
         "/help - 이 도움말",
+        "",
+        "<b>LH 지적확정측량 명령어</b>",
+        "/lh - 최근 공고 3건 + 공지 3건 보기",
+        "/lh_open - 현재 접수 중인 공고 보기",
+        "/lh_notice [n] - 최근 공지 목록 (기본 5건)",
+        "/lh_result [키워드] - 선정 결과 공지 검색",
+        "/lh_on / /lh_off - LH 실시간 알림 켜기/끄기",
+        "/briefing_on / /briefing_off - 평일 09:00·17:55 브리핑 켜기/끄기",
     ]
 
     if is_admin(chat_id):
@@ -141,6 +154,9 @@ def _send_help(chat_id: str) -> None:
             "/delkeyword 키워드 - 검색 키워드 삭제",
             "/report - 운영 상태 리포트",
             "/admins - 관리자 목록 보기",
+            "/lh_status - LH 수집 상태 보기",
+            "/lh_preview - LH 브리핑 미리보기",
+            "/holiday list|add|del - 임시공휴일 관리",
         ])
 
     if is_super_admin(chat_id):
@@ -237,6 +253,10 @@ def _send_report(chat_id: str, mode: str = "prebid") -> None:
         f"사전규격 알림 기록: <b>{len(state.get('notified_prebids', {}))}</b>",
         f"텔레그램 offset: <code>{_escape_html(state.get('telegram_offset_prebid', 0))}</code>",
     ]
+    try:
+        lines.extend(format_lh_report_lines())
+    except Exception as e:
+        logger.warning("LH 리포트 요약 생성 실패: %s", _sanitize_error(e))
     _send_reply(chat_id, "\n".join(lines))
 
 
@@ -247,14 +267,15 @@ def _handle_command(chat_id: str, text: str, mode: str = "prebid") -> None:
     if cmd == "/start":
         add_subscriber(str(chat_id), mode=mode)
         _send_reply(chat_id,
-            "안녕하세요! 🏗️ <b>나라장터 입찰 알림 봇</b>입니다.\n\n"
-            "• 주간에는 30분마다, 야간/주말에는 2시간마다 새 공고를 확인합니다.\n"
-            "• 사전규격, 입찰공고 알림을 받을 수 있습니다.\n\n"
+            "안녕하세요! 🏗️ <b>나라장터 · LH 입찰 알림 봇</b>입니다.\n\n"
+            "• 나라장터: 주간 30분마다, 야간/주말 2시간마다 새 공고를 확인합니다.\n"
+            "• LH 지적확정측량: 새 공고·공지 알림 및 평일(09:00 / 17:55) 브리핑을 보냅니다.\n\n"
             "<b>명령어:</b>\n"
             "/subscribe - 알림 구독\n"
             "/unsubscribe - 알림 구독 취소\n"
             "/keywords - 현재 검색 키워드 보기\n"
-            "/help - 도움말"
+            "/lh - LH 최근 공고·공지 3건 보기\n"
+            "/help - 전체 도움말"
         )
 
     elif cmd == "/subscribe":
@@ -293,6 +314,19 @@ def _handle_command(chat_id: str, text: str, mode: str = "prebid") -> None:
 
     elif cmd in {"/report", "/status"}:
         _send_report(chat_id, mode=mode)
+
+    elif is_lh_command(cmd):
+        try:
+            handle_lh_command(
+                chat_id=chat_id,
+                cmd=cmd,
+                argument=argument,
+                send_reply=_send_reply,
+                admin_checker=is_admin,
+            )
+        except Exception as e:
+            logger.error("LH 명령어 처리 오류 [%s]: %s", cmd, _sanitize_error(e))
+            _send_reply(chat_id, "⚠️ LH 명령어 처리 중 오류가 발생했습니다.")
 
     else:
         # 알 수 없는 명령어는 무시

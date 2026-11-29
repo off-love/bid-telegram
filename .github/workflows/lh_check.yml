@@ -1,0 +1,79 @@
+name: LH 지적확정측량 수시 체크
+
+on:
+  schedule:
+    # KST 평일 08:23~20:53: 30분 간격 (나라장터 :11/:41, 입찰톡 :07/:37, 정각 피크 회피)
+    - cron: '23,53 23 * * 0-4'
+    - cron: '23,53 0-11 * * 1-5'
+    # KST 주말 주간 08:23~20:23: 3시간 간격
+    - cron: '23 23 * * 5,6'
+    - cron: '23 2-11/3 * * 0,6'
+    # KST 야간 21:23~06:23 (매일): 3시간 간격
+    - cron: '23 12-21/3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '알림·저장 없이 연결/수집만 테스트'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lh-notice-check
+  cancel-in-progress: false
+
+jobs:
+  check-lh-notices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Sync latest state
+        run: git pull --rebase origin "${{ github.ref_name }}"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run LH Notice Checker
+        id: lh_check
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SUPER_ADMIN_CHAT_ID: ${{ secrets.SUPER_ADMIN_CHAT_ID }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python -m src.lh.main --mode check --dry-run
+          else
+            python -m src.lh.main --mode check
+          fi
+
+      - name: Commit LH state changes
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ -f data/lh_state.json ]; then
+            git add data/lh_state.json
+          fi
+          git diff --staged --quiet || git commit -m "chore: update lh state [skip ci]"
+          for i in 1 2 3; do
+            git pull --rebase origin "${{ github.ref_name }}" && git push origin "HEAD:${{ github.ref_name }}" && exit 0
+            sleep $((i * 3))
+          done
+          exit 1
+
+      - name: Fail when LH checker failed
+        if: steps.lh_check.outcome == 'failure'
+        run: exit 1
