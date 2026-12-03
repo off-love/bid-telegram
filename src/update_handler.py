@@ -244,11 +244,14 @@ def _send_report(chat_id: str, mode: str = "prebid") -> None:
 
     state = load_state()
     keywords = get_profile_keywords(DEFAULT_PROFILE_NAME)
+    last_bid = state.get("last_check_bid") or state.get("last_check") or "-"
+    last_prebid = state.get("last_check_prebid") or state.get("last_check") or "-"
     lines = [
         "📊 <b>운영 리포트</b>",
         f"구독자 수: <b>{get_subscriber_count(mode)}</b>",
         f"키워드 수: <b>{len(keywords)}</b>",
-        f"마지막 성공 체크: <code>{_escape_html(state.get('last_check') or '-')}</code>",
+        f"마지막 성공 체크(입찰): <code>{_escape_html(last_bid)}</code>",
+        f"마지막 성공 체크(사전): <code>{_escape_html(last_prebid)}</code>",
         f"입찰공고 알림 기록: <b>{len(state.get('notified_bids', {}))}</b>",
         f"사전규격 알림 기록: <b>{len(state.get('notified_prebids', {}))}</b>",
         f"텔레그램 offset: <code>{_escape_html(state.get('telegram_offset_prebid', 0))}</code>",

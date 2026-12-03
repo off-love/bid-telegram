@@ -28,12 +28,19 @@ from src.storage.state_manager import (
     save_state,
     is_notified,
     mark_notified,
+    get_last_check,
     update_last_check,
+    update_last_check_for,
     cleanup_old_records,
 )
-from src.storage.subscriber_manager import load_subscribers
+from src.storage.subscriber_manager import load_subscribers, remove_subscriber
 from src.telegram_bot import send_message, broadcast_message
-from src.utils.time_utils import get_incremental_query_range, now_kst
+from src.utils.time_utils import (
+    get_incremental_query_range,
+    is_quiet_hours,
+    is_quiet_hours_disabled,
+    now_kst,
+)
 
 # 로깅 설정
 logging.basicConfig(
@@ -43,7 +50,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("main")
 
-QUERY_OVERLAP_MINUTES = 15
+QUERY_OVERLAP_MINUTES = 30
 
 
 @dataclass
@@ -53,6 +60,30 @@ class ProfileProcessResult:
     prebid_count: int = 0
     bid_count: int = 0
     had_failures: bool = False
+    bid_failed: bool = False
+    prebid_failed: bool = False
+
+
+def _optimize_search_keywords(keywords: list[str]) -> list[str]:
+    """포함 관계에 있는 상위 키워드를 제거해 API 호출 수를 줄입니다."""
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for kw in keywords:
+        text = str(kw).strip()
+        if not text:
+            continue
+        key = text.lower()
+        if key not in seen:
+            seen.add(key)
+            cleaned.append(text)
+
+    optimized: list[str] = []
+    for kw in cleaned:
+        kw_lower = kw.lower()
+        if any(other.lower() != kw_lower and other.lower() in kw_lower for other in cleaned):
+            continue
+        optimized.append(kw)
+    return optimized
 
 
 def _dedupe_notices(notices):
@@ -77,13 +108,23 @@ def _collect_subscribers() -> set[str]:
 
 
 def _send_to_subscribers(message: str, subscribers: set[str]) -> tuple[bool, bool]:
-    """알림을 전송하고 (성공 여부, 일부 실패 여부)를 반환합니다."""
+    """알림을 전송하고 (최소 1건 성공 여부, 치명적 실패 여부)를 반환합니다."""
+    if not subscribers:
+        return False, False
+
     if len(subscribers) == 1:
         success = send_message(message, chat_id=next(iter(subscribers)), mode="prebid")
         return success, not success
 
     result = broadcast_message(message, subscribers, mode="prebid")
-    return result.success_count > 0, result.fail_count > 0
+    default_chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    for blocked_id in result.blocked_ids:
+        subscribers.discard(blocked_id)
+        if blocked_id != default_chat_id:
+            remove_subscriber(blocked_id, mode="prebid")
+
+    hard_fail = bool(result.error_ids or result.rate_limited_count) or result.success_count == 0
+    return result.success_count > 0, hard_fail
 
 
 def should_run_prebid() -> bool:
@@ -99,6 +140,8 @@ def process_profile(
     query_begin: str,
     query_end: str,
     run_prebid: bool = True,
+    prebid_query_begin: str | None = None,
+    prebid_query_end: str | None = None,
 ) -> ProfileProcessResult:
     """단일 프로필에 대해 사전규격 + 입찰공고를 조회하고 알림을 발송합니다."""
     result = ProfileProcessResult()
@@ -112,9 +155,11 @@ def process_profile(
     all_prebid_notices = []
     all_bid_notices = []
     or_keywords = profile.keywords.include_or
+    pb_begin = prebid_query_begin or query_begin
+    pb_end = prebid_query_end or query_end
 
-    # 키워드가 없으면 전체 조회
-    keywords_to_search = or_keywords if or_keywords else [""]
+    # 키워드가 없으면 전체 조회, 포함 관계 키워드는 최소 검색어로 축약
+    keywords_to_search = _optimize_search_keywords(or_keywords) if or_keywords else [""]
 
     for bid_type in profile.bid_types:
         for keyword in keywords_to_search:
@@ -126,12 +171,13 @@ def process_profile(
                         keyword=keyword,
                         buffer_hours=settings.query_buffer_hours,
                         max_results=settings.max_results_per_page,
-                        inqry_bgn_dt=query_begin,
-                        inqry_end_dt=query_end,
+                        inqry_bgn_dt=pb_begin,
+                        inqry_end_dt=pb_end,
                     )
                     all_prebid_notices.extend(prebid_notices)
                 except Exception as e:
                     logger.error("사전규격 조회 실패 (%s/%s): %s", bid_type.display_name, keyword, e)
+                    result.prebid_failed = True
                     result.had_failures = True
 
             # ── 입찰공고 조회 ──
@@ -147,6 +193,7 @@ def process_profile(
                 all_bid_notices.extend(bid_notices)
             except Exception as e:
                 logger.error("입찰공고 조회 실패 (%s/%s): %s", bid_type.display_name, keyword, e)
+                result.bid_failed = True
                 result.had_failures = True
 
     # 중복 제거 (같은 공고번호가 여러 키워드에 의해 조회될 수 있음)
@@ -180,6 +227,12 @@ def process_profile(
 
     if not subscribers:
         logger.warning("구독자가 없습니다. 알림을 건너뜁니다.")
+        if new_prebid:
+            result.prebid_failed = True
+            result.had_failures = True
+        if new_bid:
+            result.bid_failed = True
+            result.had_failures = True
         return result
 
     # 사전규격 알림 발송
@@ -192,6 +245,7 @@ def process_profile(
             mark_notified(state, notice.unique_key, profile.name, "prebid")
             result.prebid_count += 1
         if partial_failure:
+            result.prebid_failed = True
             result.had_failures = True
 
     # 입찰공고 알림 발송
@@ -204,6 +258,7 @@ def process_profile(
             mark_notified(state, notice.unique_key, profile.name, "bid")
             result.bid_count += 1
         if partial_failure:
+            result.bid_failed = True
             result.had_failures = True
 
     # ── 결과 요약 발송 (신규 공고가 있을 때만) ──
@@ -212,6 +267,11 @@ def process_profile(
         summary = format_summary(profile.name, result.prebid_count, result.bid_count, check_time)
         summary_ok, summary_failure = _send_to_subscribers(summary, subscribers)
         if not summary_ok or summary_failure:
+            logger.warning("체크 결과 요약 메시지 발송 실패")
+            if result.prebid_count > 0:
+                result.prebid_failed = True
+            if result.bid_count > 0:
+                result.bid_failed = True
             result.had_failures = True
     else:
         logger.info("신규 공고 없음 — 알림을 건너뜁니다.")
@@ -244,6 +304,10 @@ def main():
                 "✅" if has_prebid_key else "❌",
                 "✅" if has_bid_key else "❌")
 
+    if not is_quiet_hours_disabled() and is_quiet_hours():
+        logger.info("방해금지 시간대(22:00~08:00 KST)이므로 알림을 보류하고 종료합니다. 오전 08:00 이후 자동 발송됩니다.")
+        return
+
     # 프로필 로드
     try:
         profiles, settings = load_profiles()
@@ -266,17 +330,27 @@ def main():
     # 오래된 기록 정리
     cleanup_old_records(state)
 
-    query_begin, query_end = get_incremental_query_range(
-        state.get("last_check", ""),
+    run_started_iso = now_kst().isoformat()
+    bid_begin, bid_end = get_incremental_query_range(
+        get_last_check(state, "bid"),
         buffer_hours=settings.query_buffer_hours,
         overlap_minutes=QUERY_OVERLAP_MINUTES,
     )
-    logger.info("조회 범위: %s ~ %s", query_begin, query_end)
+    prebid_begin, prebid_end = get_incremental_query_range(
+        get_last_check(state, "prebid"),
+        buffer_hours=settings.query_buffer_hours,
+        overlap_minutes=QUERY_OVERLAP_MINUTES,
+    )
+    logger.info("입찰공고 조회 범위: %s ~ %s", bid_begin, bid_end)
+    if run_prebid:
+        logger.info("사전규격 조회 범위: %s ~ %s", prebid_begin, prebid_end)
 
     # 프로필별 처리
     total_prebid = 0
     total_bid = 0
     had_failures = False
+    bid_failed = False
+    prebid_failed = False
 
     for profile in profiles:
         try:
@@ -284,21 +358,39 @@ def main():
                 profile,
                 settings,
                 state,
-                query_begin,
-                query_end,
+                bid_begin,
+                bid_end,
                 run_prebid=run_prebid,
+                prebid_query_begin=prebid_begin,
+                prebid_query_end=prebid_end,
             )
             total_prebid += profile_result.prebid_count
             total_bid += profile_result.bid_count
+            if profile_result.bid_failed or (profile_result.had_failures and not profile_result.prebid_failed):
+                bid_failed = True
+            if profile_result.prebid_failed or (profile_result.had_failures and not profile_result.bid_failed):
+                prebid_failed = True
             had_failures = had_failures or profile_result.had_failures
         except Exception as e:
             logger.error("프로필 '%s' 처리 중 오류: %s", profile.name, e, exc_info=True)
+            bid_failed = True
+            prebid_failed = True
             had_failures = True
 
-    if not had_failures:
+    bid_ok = not bid_failed
+    prebid_ok = run_prebid and not prebid_failed
+
+    if bid_ok and prebid_ok:
         update_last_check(state)
+    elif bid_ok:
+        update_last_check_for(state, "bid", timestamp=run_started_iso)
+        if run_prebid:
+            logger.warning("사전규격 실패가 있어 last_check_prebid를 갱신하지 않습니다.")
+    elif prebid_ok:
+        update_last_check_for(state, "prebid", timestamp=run_started_iso)
+        logger.warning("입찰공고 실패가 있어 last_check_bid를 갱신하지 않습니다.")
     else:
-        logger.warning("실패가 있어 last_check를 갱신하지 않습니다. 다음 실행에서 재시도합니다.")
+        logger.warning("실패가 있어 체크포인트를 갱신하지 않습니다. 다음 실행에서 재시도합니다.")
     save_state(state)
 
     logger.info("=" * 60)

@@ -49,3 +49,15 @@ def test_extra_holidays_yaml_loads():
     data = _load_yaml(EXTRA_HOLIDAYS)
     assert isinstance(data["holidays"], dict)
     assert isinstance(data["force_send"], list)
+
+
+def test_lh_check_excludes_night_cron_and_briefing_passes_explicit_slots():
+    check_wf = _load_yaml(LH_CHECK_WORKFLOW)
+    check_on = check_wf.get("on") or check_wf.get(True)
+    for entry in check_on["schedule"]:
+        hour_field = entry["cron"].split()[1]
+        assert "12-21" not in hour_field
+
+    brief_content = LH_BRIEFING_WORKFLOW.read_text(encoding="utf-8")
+    assert "--slot AM" in brief_content
+    assert "--slot PM" in brief_content

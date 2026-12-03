@@ -66,14 +66,22 @@ jobs:
           SUPER_ADMIN_CHAT_ID: ${{ secrets.SUPER_ADMIN_CHAT_ID }}
         run: |
           args=(--mode briefing)
-          if [ -n "${{ inputs.slot }}" ]; then
-            args+=(--slot "${{ inputs.slot }}")
-          fi
-          if [ "${{ inputs.no_wait }}" = "true" ]; then
-            args+=(--no-wait)
-          fi
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            args+=(--dry-run)
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            case "${{ github.event.schedule }}" in
+              *" 23 * * "*) args+=(--slot AM) ;;
+              *" 8 * * "*) args+=(--slot PM) ;;
+              *) args+=(--slot auto) ;;
+            esac
+          else
+            if [ -n "${{ inputs.slot }}" ]; then
+              args+=(--slot "${{ inputs.slot }}")
+            fi
+            if [ "${{ inputs.no_wait }}" = "true" ]; then
+              args+=(--no-wait)
+            fi
+            if [ "${{ inputs.dry_run }}" = "true" ]; then
+              args+=(--dry-run)
+            fi
           fi
           python -m src.lh.main "${args[@]}"
 

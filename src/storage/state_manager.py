@@ -79,9 +79,40 @@ def mark_notified(
     }
 
 
-def update_last_check(state: dict) -> None:
-    """마지막 체크 시각 업데이트"""
-    state["last_check"] = now_iso()
+def get_last_check(state: dict, notice_type: str | None = None) -> str:
+    """유형별(bid/prebid) 또는 통합 마지막 성공 체크 시각을 반환합니다."""
+    if notice_type == "bid":
+        return state.get("last_check_bid") or state.get("last_check", "")
+    if notice_type == "prebid":
+        return state.get("last_check_prebid") or state.get("last_check", "")
+    return state.get("last_check", "")
+
+
+def update_last_check_for(
+    state: dict,
+    notice_type: str,
+    timestamp: str | None = None,
+) -> None:
+    """특정 유형(bid 또는 prebid)의 마지막 체크 시각만 독립 갱신합니다."""
+    ts = timestamp or now_iso()
+    legacy_last = state.get("last_check", "")
+    if notice_type == "bid":
+        if "last_check_prebid" not in state and legacy_last:
+            state["last_check_prebid"] = legacy_last
+        state["last_check_bid"] = ts
+    elif notice_type == "prebid":
+        if "last_check_bid" not in state and legacy_last:
+            state["last_check_bid"] = legacy_last
+        state["last_check_prebid"] = ts
+    state["last_check"] = ts
+
+
+def update_last_check(state: dict, timestamp: str | None = None) -> None:
+    """마지막 체크 시각 업데이트 (통합 및 유형별 체크포인트 동시 갱신)"""
+    ts = timestamp or now_iso()
+    state["last_check"] = ts
+    state["last_check_bid"] = ts
+    state["last_check_prebid"] = ts
 
 
 def cleanup_old_records(state: dict, days: int = CLEANUP_DAYS) -> int:

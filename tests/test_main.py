@@ -169,6 +169,7 @@ def test_main_keeps_last_check_when_profile_failed(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "token")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "1001")
     monkeypatch.setenv("G2B_API_KEY", "api-key")
+    monkeypatch.setattr(main_module, "is_quiet_hours", lambda *args, **kwargs: False)
     monkeypatch.setattr(main_module, "load_profiles", lambda: ([profile], settings))
     monkeypatch.setattr(main_module, "load_state", lambda: state)
     monkeypatch.setattr(main_module, "cleanup_old_records", lambda current_state: 0)
@@ -196,3 +197,127 @@ def test_main_keeps_last_check_when_profile_failed(monkeypatch):
     assert update_called is False
     assert save_called is True
     assert state["last_check"] == "2026-04-30T10:00:00+09:00"
+
+
+def test_optimize_search_keywords_reduces_redundant_superset_queries():
+    assert main_module._optimize_search_keywords(
+        ["지적측량", "확정측량", "측량", "지적확정측량", "측량"]
+    ) == ["측량"]
+
+
+def test_main_preserves_prebid_checkpoint_when_run_prebid_disabled(monkeypatch):
+    profile = _profile()
+    settings = _settings()
+    state = {
+        "last_check": "2026-04-30T10:00:00+09:00",
+        "notified_bids": {},
+        "notified_prebids": {},
+    }
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1001")
+    monkeypatch.setenv("G2B_API_KEY", "api-key")
+    monkeypatch.setenv("RUN_PREBID", "0")
+    monkeypatch.setattr(main_module, "is_quiet_hours", lambda *args, **kwargs: False)
+    monkeypatch.setattr(main_module, "load_profiles", lambda: ([profile], settings))
+    monkeypatch.setattr(main_module, "load_state", lambda: state)
+    monkeypatch.setattr(main_module, "cleanup_old_records", lambda current_state: 0)
+    monkeypatch.setattr(
+        main_module,
+        "process_profile",
+        lambda *args, **kwargs: main_module.ProfileProcessResult(bid_count=1),
+    )
+    monkeypatch.setattr(main_module, "save_state", lambda current_state: None)
+
+    main_module.main()
+
+    assert state["last_check_prebid"] == "2026-04-30T10:00:00+09:00"
+    assert state["last_check_bid"] != "2026-04-30T10:00:00+09:00"
+
+
+def test_main_updates_bid_checkpoint_independently_when_only_prebid_fails(monkeypatch):
+    profile = _profile()
+    settings = _settings()
+    state = {
+        "last_check": "2026-04-30T10:00:00+09:00",
+        "last_check_bid": "2026-04-30T10:00:00+09:00",
+        "last_check_prebid": "2026-04-30T09:00:00+09:00",
+        "notified_bids": {},
+        "notified_prebids": {},
+    }
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1001")
+    monkeypatch.setenv("G2B_API_KEY", "api-key")
+    monkeypatch.delenv("RUN_PREBID", raising=False)
+    monkeypatch.setattr(main_module, "is_quiet_hours", lambda *args, **kwargs: False)
+    monkeypatch.setattr(main_module, "load_profiles", lambda: ([profile], settings))
+    monkeypatch.setattr(main_module, "load_state", lambda: state)
+    monkeypatch.setattr(main_module, "cleanup_old_records", lambda current_state: 0)
+    monkeypatch.setattr(
+        main_module,
+        "process_profile",
+        lambda *args, **kwargs: main_module.ProfileProcessResult(
+            bid_count=1,
+            had_failures=True,
+            prebid_failed=True,
+        ),
+    )
+    monkeypatch.setattr(main_module, "save_state", lambda current_state: None)
+
+    with pytest.raises(SystemExit):
+        main_module.main()
+
+    assert state["last_check_prebid"] == "2026-04-30T09:00:00+09:00"
+    assert state["last_check_bid"] != "2026-04-30T10:00:00+09:00"
+
+
+def test_main_defers_during_quiet_hours_and_respects_override(monkeypatch):
+    called = {"load": 0}
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1001")
+    monkeypatch.setenv("G2B_API_KEY", "api-key")
+    monkeypatch.delenv("IGNORE_QUIET_HOURS", raising=False)
+    monkeypatch.setattr(main_module, "is_quiet_hours", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        main_module,
+        "load_profiles",
+        lambda: called.__setitem__("load", called["load"] + 1) or ([], _settings()),
+    )
+
+    main_module.main()
+    assert called["load"] == 0
+
+    monkeypatch.setenv("IGNORE_QUIET_HOURS", "1")
+    main_module.main()
+    assert called["load"] == 1
+
+
+def test_send_to_subscribers_cleans_blocked_ids_without_hard_failure(monkeypatch):
+    from src.core.models import BroadcastResult
+
+    removed = []
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "admin")
+    monkeypatch.setattr(
+        main_module,
+        "remove_subscriber",
+        lambda chat_id, mode="prebid": removed.append(chat_id) or True,
+    )
+    monkeypatch.setattr(
+        main_module,
+        "broadcast_message",
+        lambda msg, subs, mode="prebid": BroadcastResult(
+            total=2,
+            success_count=1,
+            fail_count=1,
+            blocked_ids=["blocked-user"],
+        ),
+    )
+
+    subs = {"admin", "blocked-user"}
+    ok, hard_fail = main_module._send_to_subscribers("hello", subs)
+
+    assert ok is True
+    assert hard_fail is False
+    assert removed == ["blocked-user"]
+    assert subs == {"admin"}

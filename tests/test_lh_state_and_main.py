@@ -181,3 +181,42 @@ def test_recipients_default_to_all_subscribers_and_support_opt_out(monkeypatch, 
 
     assert set_lh_pref("1002", "realtime", True, prefs_path) is True
     assert get_lh_recipients("realtime", prefs_path) == {"1001", "1002", "1003"}
+
+
+def test_run_check_respects_quiet_hours_and_delivers_in_morning(monkeypatch, tmp_path):
+    state_path = tmp_path / "lh_state.json"
+    prefs_path = tmp_path / "lh_prefs.json"
+    sent = []
+
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1001")
+    monkeypatch.delenv("IGNORE_QUIET_HOURS", raising=False)
+    monkeypatch.setattr("src.lh.state.load_subscribers", lambda mode="prebid": {"1001"})
+    monkeypatch.setattr(lh_main, "fetch_pans", lambda **kw: [_pan("LR1", "02", "접수중")])
+    monkeypatch.setattr(lh_main, "fetch_notices", lambda **kw: [_notice("35")])
+    monkeypatch.setattr(lh_main, "send_message", lambda msg, **kw: sent.append(msg) or True)
+
+    state = load_lh_state(state_path)
+    state["bootstrapped"] = True
+
+    res_night = lh_main.run_check(
+        state,
+        now_dt=datetime(2026, 12, 3, 2, 0, tzinfo=KST),
+        state_path=state_path,
+        prefs_path=prefs_path,
+        respect_quiet_hours=True,
+    )
+    assert res_night.new_pan_count == 0
+    assert sent == []
+    assert "LR1" not in state["pans"]
+
+    res_morning = lh_main.run_check(
+        state,
+        now_dt=datetime(2026, 12, 3, 8, 30, tzinfo=KST),
+        state_path=state_path,
+        prefs_path=prefs_path,
+        respect_quiet_hours=True,
+    )
+    assert res_morning.new_pan_count == 1
+    assert res_morning.new_notice_count == 1
+    assert "LR1" in state["pans"]
+    assert len(sent) == 2

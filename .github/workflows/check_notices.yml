@@ -2,19 +2,20 @@ name: 나라장터 공고 체크
 
 on:
   schedule:
-    # KST 월~금 08:11~21:41: 입찰공고 30분 간격, 사전규격 60분 간격
+    # KST 월~금 08:11~21:41: 입찰공고 + 사전규격 30분 간격 (야간 22:00~07:59 발송 안 함)
     # 입찰톡(:07/:37)과 정각/15/30/45 피크를 피하기 위해 :11/:41을 사용합니다.
-    - cron: '11 23 * * 0-4'
-    - cron: '41 23 * * 0-4'
-    - cron: '11 0-12 * * 1-5'
-    - cron: '41 0-12 * * 1-5'
-    # KST 월~금 야간(22:11~06:11): 2시간 간격
-    - cron: '11 13 * * 1-5'
-    - cron: '11 15-21/2 * * 0-4'
-    # KST 토~일: 2시간 간격
-    - cron: '11 15-23/2 * * 5,6'
-    - cron: '11 1-13/2 * * 0,6'
+    - cron: '11,41 23 * * 0-4'
+    - cron: '11,41 0-12 * * 1-5'
+    # KST 토~일 08:11~20:11: 2시간 간격
+    - cron: '11 23 * * 5,6'
+    - cron: '11 1-11/2 * * 0,6'
   workflow_dispatch:
+    inputs:
+      ignore_quiet_hours:
+        description: '야간 방해금지 시간대에도 즉시 발송'
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -26,27 +27,30 @@ concurrency:
 jobs:
   check-notices:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Sync latest state
+        run: git pull --rebase origin "${{ github.ref_name }}"
 
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
 
       - name: Install dependencies
         run: pip install -r requirements.txt
 
       - name: Configure schedule mode
         run: |
-          schedule='${{ github.event.schedule }}'
-          if [[ "$schedule" == 41\ * ]]; then
-            echo "RUN_PREBID=0" >> "$GITHUB_ENV"
-            echo "사전규격 건너뜀: 입찰공고 전용 30분 보강 실행"
-          else
-            echo "RUN_PREBID=1" >> "$GITHUB_ENV"
-            echo "사전규격 포함 실행"
+          echo "RUN_PREBID=1" >> "$GITHUB_ENV"
+          echo "입찰공고·사전규격 통합 실행"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.ignore_quiet_hours }}" = "true" ]; then
+            echo "IGNORE_QUIET_HOURS=1" >> "$GITHUB_ENV"
+            echo "수동 실행: 방해금지 시간대 우회 활성화"
           fi
 
       - name: Run Telegram Update Handler
@@ -73,8 +77,11 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add data/ config/
           git diff --staged --quiet || git commit -m "chore: update state and profiles [skip ci]"
-          git pull --rebase origin "${GITHUB_REF_NAME}"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          for i in 1 2 3; do
+            git pull --rebase origin "${{ github.ref_name }}" && git push origin "HEAD:${{ github.ref_name }}" && exit 0
+            sleep $((i * 3))
+          done
+          exit 1
 
       - name: Fail when notice checker failed
         if: steps.notice_check.outcome == 'failure'

@@ -80,6 +80,38 @@ def test_briefing_skips_holiday_and_enforces_slot_idempotency(monkeypatch, tmp_p
     assert len(sent) == 1
 
 
+def test_briefing_skips_delayed_and_early_out_of_window_runs(monkeypatch, tmp_path):
+    state_path = tmp_path / "lh_state.json"
+    prefs_path = tmp_path / "lh_prefs.json"
+    extra_path = tmp_path / "holidays_extra.yaml"
+    sent = []
+
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1001")
+    monkeypatch.setattr("src.lh.state.load_subscribers", lambda mode="prebid": {"1001"})
+    monkeypatch.setattr(lh_main, "fetch_pans", lambda **kw: _sample_pans())
+    monkeypatch.setattr(lh_main, "fetch_notices", lambda **kw: _sample_notices())
+    monkeypatch.setattr(lh_main, "send_message", lambda msg, **kw: sent.append(msg) or True)
+
+    # 새벽 지연 실행 (03:31, 06:39) 및 오후 조기/창밖 실행 (13:32, 15:05) 모두 건너뜀
+    for slot, dt in [
+        ("AM", datetime(2026, 12, 3, 3, 31, tzinfo=KST)),
+        ("AM", datetime(2026, 12, 1, 6, 39, tzinfo=KST)),
+        ("PM", datetime(2026, 11, 30, 13, 32, tzinfo=KST)),
+        ("PM", datetime(2026, 12, 2, 15, 5, tzinfo=KST)),
+    ]:
+        ok = lh_main.run_briefing(
+            slot_arg=slot,
+            now_fn=lambda current=dt: current,
+            sleep_fn=lambda sec: None,
+            state_path=state_path,
+            prefs_path=prefs_path,
+            extra_holidays_path=extra_path,
+        )
+        assert ok is False
+
+    assert sent == []
+
+
 def test_briefing_friday_pm_includes_weekly_stats(monkeypatch, tmp_path):
     state_path = tmp_path / "lh_state.json"
     prefs_path = tmp_path / "lh_prefs.json"

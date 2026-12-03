@@ -43,7 +43,12 @@ from src.lh.state import (
     update_snapshot,
 )
 from src.telegram_bot import broadcast_message, send_message
-from src.utils.time_utils import KST, now_kst
+from src.utils.time_utils import (
+    KST,
+    is_quiet_hours,
+    is_quiet_hours_disabled,
+    now_kst,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -61,6 +66,20 @@ BRIEFING_SLOTS: dict[str, tuple[int, int, str]] = {
     "AM": (9, 0, "아침 브리핑"),
     "PM": (17, 55, "오후 브리핑"),
 }
+
+BRIEFING_WINDOWS: dict[str, tuple[tuple[int, int], tuple[int, int]]] = {
+    "AM": ((8, 20), (12, 30)),
+    "PM": ((17, 15), (21, 30)),
+}
+
+
+def _is_within_briefing_window(slot: str, dt: datetime) -> bool:
+    """해당 브리핑 슬롯의 허용 발송 시간 창(KST) 내인지 반환한다."""
+    window = BRIEFING_WINDOWS.get(slot)
+    if window is None:
+        return True
+    start_hm, end_hm = window
+    return start_hm <= (dt.hour, dt.minute) <= end_hm
 
 
 @dataclass
@@ -147,9 +166,19 @@ def run_check(
     dry_run: bool = False,
     state_path: Path | None = None,
     prefs_path: Path | None = None,
+    respect_quiet_hours: bool = False,
 ) -> CheckResult:
     """LH 공고·공지사항을 수집해 신규 및 상태변경을 감지하고 알림을 발송한다."""
     current = now_dt or now_kst()
+    if (
+        respect_quiet_hours
+        and not dry_run
+        and not is_quiet_hours_disabled()
+        and is_quiet_hours(current)
+    ):
+        logger.info("방해금지 시간대(22:00~08:00 KST)이므로 LH 수시 알림을 보류합니다.")
+        return CheckResult(pans=[], notices=[])
+
     now_iso_str = current.isoformat()
 
     session = create_session()
@@ -296,6 +325,18 @@ def run_briefing(
     hour, minute, slot_label = BRIEFING_SLOTS[slot]
     slot_key = f"{current.date().isoformat()}_{slot}"
 
+    if not no_wait:
+        if not is_quiet_hours_disabled() and is_quiet_hours(current):
+            logger.info("방해금지 시간대(22:00~08:00 KST)이므로 브리핑(%s)을 건너뜁니다.", slot_key)
+            return False
+        if not _is_within_briefing_window(slot, current):
+            logger.info(
+                "브리핑 허용 시간 창 밖(%s, 현재 %s)이므로 지연/조기 실행을 건너뜁니다.",
+                slot,
+                current.strftime("%H:%M"),
+            )
+            return False
+
     state = load_lh_state(state_path)
     cleanup_old_briefings(state, now_dt=current)
 
@@ -310,12 +351,16 @@ def run_briefing(
             logger.info("브리핑 목표 시각(%s)까지 %.0f초 대기합니다.", target_dt.strftime("%H:%M"), wait_sec)
             sleep_fn(wait_sec)
             current = now_fn()
+            if not is_quiet_hours_disabled() and is_quiet_hours(current):
+                logger.info("대기 후 방해금지 시간대로 진입하여 브리핑(%s)을 건너뜁니다.", slot_key)
+                return False
         else:
             logger.info(
-                "목표 시각까지 %.0f초(> %d초) 남아 대기 없이 즉시 진행합니다.",
+                "목표 시각까지 %.0f초(> %d초) 남아 조기 발송을 건너뜁니다.",
                 wait_sec,
                 MAX_BRIEFING_WAIT_SECONDS,
             )
+            return False
 
     is_delayed = (current - target_dt) > timedelta(minutes=BRIEFING_DELAY_MINUTES)
 
@@ -387,6 +432,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--slot", choices=("auto", "AM", "PM"), default="auto")
     parser.add_argument("--no-wait", action="store_true", help="브리핑 목표 시각 대기를 건너뜁니다.")
     parser.add_argument("--dry-run", action="store_true", help="텔레그램 발송 및 상태 저장 없이 출력만 수행합니다.")
+    parser.add_argument("--force-send", action="store_true", help="방해금지 시간대에도 즉시 발송합니다.")
     args = parser.parse_args(argv)
 
     _validate_env(args.dry_run)
@@ -395,7 +441,11 @@ def main(argv: list[str] | None = None) -> None:
         state = load_lh_state()
         cleanup_old_briefings(state)
         try:
-            res = run_check(state, dry_run=args.dry_run)
+            res = run_check(
+                state,
+                dry_run=args.dry_run,
+                respect_quiet_hours=not args.force_send,
+            )
         except LhApiError as exc:
             _handle_fetch_failure(state, exc, dry_run=args.dry_run, state_path=None)
             sys.exit(1)
