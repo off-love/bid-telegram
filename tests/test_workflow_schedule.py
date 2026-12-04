@@ -31,5 +31,8 @@ def test_workflow_runs_prebid_on_every_run_and_retries_push():
     assert "RUN_PREBID=1" in content
     assert "RUN_PREBID=0" not in content
     assert "ignore_quiet_hours" in content
+    assert "lookback_hours" in content
+    assert "actions: write" in content
+    assert "src.utils.gh_dispatch" in content
     assert "git pull --rebase" in content
     assert "for i in 1 2 3" in content

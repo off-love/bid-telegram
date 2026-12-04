@@ -2,12 +2,14 @@ name: LH 지적확정측량 정기 브리핑
 
 on:
   schedule:
-    # KST 평일 09:00 아침 브리핑 (08:43 1차, 08:52 백업)
+    # KST 평일 09:00 아침 브리핑 (08:43 1차, 08:52 2차, 09:04 백업)
     - cron: '43 23 * * 0-4'
     - cron: '52 23 * * 0-4'
-    # KST 평일 17:55 오후 브리핑 (17:33 1차, 17:46 백업)
+    - cron: '4 0 * * 1-5'
+    # KST 평일 17:55 오후 브리핑 (17:33 1차, 17:46 2차, 18:04 백업)
     - cron: '33 8 * * 1-5'
     - cron: '46 8 * * 1-5'
+    - cron: '4 9 * * 1-5'
   workflow_dispatch:
     inputs:
       slot:
@@ -68,8 +70,8 @@ jobs:
           args=(--mode briefing)
           if [ "${{ github.event_name }}" = "schedule" ]; then
             case "${{ github.event.schedule }}" in
-              *" 23 * * "*) args+=(--slot AM) ;;
-              *" 8 * * "*) args+=(--slot PM) ;;
+              *" 23 * * "*|*" 0 * * "*) args+=(--slot AM) ;;
+              *" 8 * * "*|*" 9 * * "*) args+=(--slot PM) ;;
               *) args+=(--slot auto) ;;
             esac
           else

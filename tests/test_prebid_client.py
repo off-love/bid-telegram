@@ -81,3 +81,21 @@ def test_fetch_prebid_notices_uses_prdct_clsfc_only_splits_and_retries(monkeypat
     assert "bidNtceNm" not in first_params
     assert [n.unique_key for n in notices] == ["R26BD0001", "R26BD0002"]
     assert notices[0].asign_bdgt_amt == 50_000_000
+
+
+def test_prebid_api_key_unquotes_encoded_key_and_unwraps_item_dict(monkeypatch):
+    monkeypatch.delenv("G2B_API_KEY", raising=False)
+    monkeypatch.setenv("G2B_PREBID_API_KEY", "abc%2Bdef%3D%3D")
+    assert prebid_client._get_api_key() == "abc+def=="
+
+    items, total = prebid_client._extract_items(
+        {
+            "response": {
+                "header": {"resultCode": "00"},
+                "body": {"totalCount": 1, "items": {"item": [_prebid_item("R26BD9001")]}},
+            }
+        }
+    )
+    assert total == 1
+    assert len(items) == 1
+    assert items[0]["bfSpecRgstNo"] == "R26BD9001"

@@ -68,9 +68,18 @@ BRIEFING_SLOTS: dict[str, tuple[int, int, str]] = {
 }
 
 BRIEFING_WINDOWS: dict[str, tuple[tuple[int, int], tuple[int, int]]] = {
-    "AM": ((8, 20), (12, 30)),
-    "PM": ((17, 15), (21, 30)),
+    "AM": ((8, 20), (12, 59)),
+    "PM": ((17, 15), (21, 59)),
 }
+
+BRIEFING_CATCHUP_WINDOWS: dict[str, tuple[tuple[int, int], tuple[int, int]]] = {
+    "AM": ((9, 0), (12, 59)),
+    "PM": ((17, 55), (21, 59)),
+}
+
+
+def _in_hm_window(hm: tuple[int, int], window: tuple[tuple[int, int], tuple[int, int]]) -> bool:
+    return window[0] <= hm <= window[1]
 
 
 def _is_within_briefing_window(slot: str, dt: datetime) -> bool:
@@ -78,8 +87,7 @@ def _is_within_briefing_window(slot: str, dt: datetime) -> bool:
     window = BRIEFING_WINDOWS.get(slot)
     if window is None:
         return True
-    start_hm, end_hm = window
-    return start_hm <= (dt.hour, dt.minute) <= end_hm
+    return _in_hm_window((dt.hour, dt.minute), window)
 
 
 @dataclass
@@ -300,6 +308,115 @@ def resolve_briefing_slot(slot_arg: str, now_dt: datetime) -> str:
     return "AM" if now_dt.hour < 13 else "PM"
 
 
+def _deliver_briefing(
+    state: dict,
+    pans: list[LhPan],
+    notices: list[LhNotice],
+    slot: str,
+    current: datetime,
+    dry_run: bool = False,
+    state_path: Path | None = None,
+    prefs_path: Path | None = None,
+    is_delayed: bool = False,
+) -> bool:
+    """정기 브리핑 메시지를 생성·발송하고 슬롯 발송 이력을 기록한다."""
+    _, _, slot_label = BRIEFING_SLOTS[slot]
+    slot_key = f"{current.date().isoformat()}_{slot}"
+    new_pan_keys, new_notice_keys = get_new_keys_since_last_briefing(state)
+    weekly_stats = (
+        get_weekly_stats(state, current)
+        if current.weekday() == 4 and slot == "PM"
+        else None
+    )
+
+    msg = format_lh_briefing(
+        pans=pans,
+        notices=notices,
+        slot_label=slot_label,
+        now_dt=current,
+        new_pan_keys=new_pan_keys,
+        new_notice_keys=new_notice_keys,
+        is_delayed=is_delayed,
+        weekly_stats=weekly_stats,
+        limit=3,
+    )
+
+    if dry_run:
+        logger.info("[DRY-RUN] 정기 브리핑(%s):\n%s", slot_key, msg)
+        return True
+
+    recipients = get_lh_recipients("briefing", prefs_path=prefs_path)
+    if not recipients:
+        logger.warning("정기 브리핑 수신자가 없어 발송을 건너뜁니다.")
+        return False
+
+    delivered, hard_fail = _send_to_recipients(msg, recipients)
+    if not delivered:
+        logger.error("정기 브리핑 발송에 실패했습니다 (%s).", slot_key)
+        raise RuntimeError(f"정기 브리핑 발송 실패: {slot_key}")
+
+    sent_at = current.isoformat()
+    state.setdefault("briefings_sent", {})[slot_key] = sent_at
+    state["last_briefing_at"] = sent_at
+    save_lh_state(state, state_path)
+
+    if hard_fail:
+        logger.error("일부 수신자에게 정기 브리핑 발송 실패 (%s).", slot_key)
+        raise RuntimeError(f"정기 브리핑 발송 실패: {slot_key}")
+
+    logger.info("정기 브리핑 발송 완료: %s (수신 %d명)", slot_key, len(recipients))
+    return True
+
+
+def maybe_send_due_briefing(
+    state: dict,
+    check_res: CheckResult,
+    now_dt: datetime | None = None,
+    dry_run: bool = False,
+    state_path: Path | None = None,
+    prefs_path: Path | None = None,
+    extra_holidays_path: Path | None = None,
+    force_send: bool = False,
+) -> bool:
+    """수시 체크 시 허용 창 내 미발송 정기 브리핑이 있으면 보완 발송한다."""
+    if dry_run or check_res.bootstrapped:
+        return False
+
+    current = now_dt or now_kst()
+    if not force_send and not is_quiet_hours_disabled() and is_quiet_hours(current):
+        return False
+    if get_non_working_reason(current.date(), extra_path=extra_holidays_path) is not None:
+        return False
+
+    hm = (current.hour, current.minute)
+    due_slot = next(
+        (slot for slot, window in BRIEFING_CATCHUP_WINDOWS.items() if _in_hm_window(hm, window)),
+        None,
+    )
+    if due_slot is None:
+        return False
+
+    slot_key = f"{current.date().isoformat()}_{due_slot}"
+    if slot_key in state.get("briefings_sent", {}):
+        return False
+
+    hour, minute, _ = BRIEFING_SLOTS[due_slot]
+    target_dt = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    is_delayed = (current - target_dt) > timedelta(minutes=BRIEFING_DELAY_MINUTES)
+    logger.info("미발송 LH 정기 브리핑 보완 발송 시도: %s", slot_key)
+    return _deliver_briefing(
+        state=state,
+        pans=check_res.pans,
+        notices=check_res.notices,
+        slot=due_slot,
+        current=current,
+        dry_run=dry_run,
+        state_path=state_path,
+        prefs_path=prefs_path,
+        is_delayed=is_delayed,
+    )
+
+
 def run_briefing(
     slot_arg: str = "auto",
     no_wait: bool = False,
@@ -322,7 +439,7 @@ def run_briefing(
         return False
 
     slot = resolve_briefing_slot(slot_arg, current)
-    hour, minute, slot_label = BRIEFING_SLOTS[slot]
+    hour, minute, _ = BRIEFING_SLOTS[slot]
     slot_key = f"{current.date().isoformat()}_{slot}"
 
     if not no_wait:
@@ -377,45 +494,17 @@ def run_briefing(
         _handle_fetch_failure(state, exc, dry_run=dry_run, state_path=state_path)
         raise
 
-    new_pan_keys, new_notice_keys = get_new_keys_since_last_briefing(state)
-    weekly_stats = (
-        get_weekly_stats(state, current)
-        if current.weekday() == 4 and slot == "PM"
-        else None
-    )
-
-    msg = format_lh_briefing(
+    return _deliver_briefing(
+        state=state,
         pans=check_res.pans,
         notices=check_res.notices,
-        slot_label=slot_label,
-        now_dt=current,
-        new_pan_keys=new_pan_keys,
-        new_notice_keys=new_notice_keys,
+        slot=slot,
+        current=current,
+        dry_run=dry_run,
+        state_path=state_path,
+        prefs_path=prefs_path,
         is_delayed=is_delayed,
-        weekly_stats=weekly_stats,
-        limit=3,
     )
-
-    if dry_run:
-        logger.info("[DRY-RUN] 정기 브리핑(%s):\n%s", slot_key, msg)
-        return True
-
-    recipients = get_lh_recipients("briefing", prefs_path=prefs_path)
-    if not recipients:
-        logger.warning("정기 브리핑 수신자가 없어 발송을 건너뜁니다.")
-        return False
-
-    delivered, hard_fail = _send_to_recipients(msg, recipients)
-    if not delivered or hard_fail:
-        logger.error("정기 브리핑 발송에 실패했습니다 (%s).", slot_key)
-        raise RuntimeError(f"정기 브리핑 발송 실패: {slot_key}")
-
-    sent_at = current.isoformat()
-    state.setdefault("briefings_sent", {})[slot_key] = sent_at
-    state["last_briefing_at"] = sent_at
-    save_lh_state(state, state_path)
-    logger.info("정기 브리핑 발송 완료: %s (수신 %d명)", slot_key, len(recipients))
-    return True
 
 
 def _validate_env(dry_run: bool) -> None:
@@ -433,6 +522,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--no-wait", action="store_true", help="브리핑 목표 시각 대기를 건너뜁니다.")
     parser.add_argument("--dry-run", action="store_true", help="텔레그램 발송 및 상태 저장 없이 출력만 수행합니다.")
     parser.add_argument("--force-send", action="store_true", help="방해금지 시간대에도 즉시 발송합니다.")
+    parser.add_argument(
+        "--with-briefing-catchup",
+        action="store_true",
+        help="수시 체크 시 허용 창 내 미발송 정기 브리핑이 있으면 보완 발송합니다.",
+    )
     args = parser.parse_args(argv)
 
     _validate_env(args.dry_run)
@@ -446,8 +540,18 @@ def main(argv: list[str] | None = None) -> None:
                 dry_run=args.dry_run,
                 respect_quiet_hours=not args.force_send,
             )
+            if args.with_briefing_catchup:
+                maybe_send_due_briefing(
+                    state,
+                    res,
+                    dry_run=args.dry_run,
+                    force_send=args.force_send,
+                )
         except LhApiError as exc:
             _handle_fetch_failure(state, exc, dry_run=args.dry_run, state_path=None)
+            sys.exit(1)
+        except Exception as exc:
+            logger.error("LH 보완 브리핑 실행 실패: %s", exc, exc_info=True)
             sys.exit(1)
         if res.had_delivery_failures:
             logger.error("일부 LH 알림 발송에 실패했습니다.")

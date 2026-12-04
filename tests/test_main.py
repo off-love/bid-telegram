@@ -321,3 +321,13 @@ def test_send_to_subscribers_cleans_blocked_ids_without_hard_failure(monkeypatch
     assert hard_fail is False
     assert removed == ["blocked-user"]
     assert subs == {"admin"}
+
+
+def test_apply_lookback_floor_extends_begin_range(monkeypatch):
+    from datetime import datetime
+    from src.utils.time_utils import KST
+
+    monkeypatch.setattr(main_module, "now_kst", lambda: datetime(2026, 12, 4, 18, 0, tzinfo=KST))
+    assert main_module._apply_lookback_floor("202612030630", 0) == "202612030630"
+    assert main_module._apply_lookback_floor("202612030630", 72) == "202612011800"
+    assert main_module._apply_lookback_floor("202612011200", 24) == "202612011200"

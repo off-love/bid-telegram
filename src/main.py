@@ -13,9 +13,11 @@ GitHub Actions에서 주기적으로 실행되어:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timedelta
 import logging
 import os
 import sys
+import time
 
 from src.api.prebid_client import fetch_prebid_notices
 from src.api.bid_client import fetch_bid_notices
@@ -36,6 +38,7 @@ from src.storage.state_manager import (
 from src.storage.subscriber_manager import load_subscribers, remove_subscriber
 from src.telegram_bot import send_message, broadcast_message
 from src.utils.time_utils import (
+    format_api_dt,
     get_incremental_query_range,
     is_quiet_hours,
     is_quiet_hours_disabled,
@@ -131,6 +134,26 @@ def should_run_prebid() -> bool:
     """스케줄별 사전규격 실행 여부를 반환합니다."""
     value = os.environ.get("RUN_PREBID", "1").strip().lower()
     return value not in {"0", "false", "no", "off"}
+
+
+def _get_lookback_hours() -> int:
+    """선택적 LOOKBACK_HOURS 환경변수를 양의 정수로 파싱합니다."""
+    raw = os.environ.get("LOOKBACK_HOURS", "").strip()
+    if not raw:
+        return 0
+    try:
+        return max(int(raw), 0)
+    except ValueError:
+        logger.warning("유효하지 않은 LOOKBACK_HOURS 값 무시: %s", raw)
+        return 0
+
+
+def _apply_lookback_floor(begin_dt: str, lookback_hours: int) -> str:
+    """LOOKBACK_HOURS가 지정되면 조회 시작 시각을 최소 해당 시간만큼 소급합니다."""
+    if lookback_hours <= 0:
+        return begin_dt
+    floor_dt = format_api_dt(now_kst() - timedelta(hours=lookback_hours))
+    return min(begin_dt, floor_dt) if begin_dt else floor_dt
 
 
 def process_profile(
@@ -236,7 +259,7 @@ def process_profile(
         return result
 
     # 사전규격 알림 발송
-    for notice in new_prebid:
+    for idx, notice in enumerate(new_prebid):
         matched_kw = getattr(notice, "matched_keyword", "")
         msg = format_prebid_notice(notice, profile.name, matched_kw)
         success, partial_failure = _send_to_subscribers(msg, subscribers)
@@ -247,9 +270,11 @@ def process_profile(
         if partial_failure:
             result.prebid_failed = True
             result.had_failures = True
+        if idx < len(new_prebid) - 1:
+            time.sleep(0.2)
 
     # 입찰공고 알림 발송
-    for notice in new_bid:
+    for idx, notice in enumerate(new_bid):
         matched_kw = getattr(notice, "matched_keyword", "")
         msg = format_bid_notice(notice, profile.name, matched_kw)
         success, partial_failure = _send_to_subscribers(msg, subscribers)
@@ -260,6 +285,8 @@ def process_profile(
         if partial_failure:
             result.bid_failed = True
             result.had_failures = True
+        if idx < len(new_bid) - 1:
+            time.sleep(0.2)
 
     # ── 결과 요약 발송 (신규 공고가 있을 때만) ──
     if result.prebid_count > 0 or result.bid_count > 0:
@@ -294,7 +321,11 @@ def main():
 
     # API 키 확인
     has_prebid_key = bool(os.environ.get("G2B_PREBID_API_KEY") or os.environ.get("G2B_API_KEY"))
-    has_bid_key = bool(os.environ.get("G2B_API_KEY") or os.environ.get("G2B_BID_API_KEY"))
+    has_bid_key = bool(
+        os.environ.get("G2B_API_KEY")
+        or os.environ.get("G2B_BID_API_KEY")
+        or os.environ.get("G2B_PREBID_API_KEY")
+    )
 
     if not has_prebid_key and not has_bid_key:
         logger.error("G2B_PREBID_API_KEY, G2B_API_KEY 또는 G2B_BID_API_KEY가 설정되지 않았습니다.")
@@ -331,6 +362,7 @@ def main():
     cleanup_old_records(state)
 
     run_started_iso = now_kst().isoformat()
+    lookback_hours = _get_lookback_hours()
     bid_begin, bid_end = get_incremental_query_range(
         get_last_check(state, "bid"),
         buffer_hours=settings.query_buffer_hours,
@@ -341,6 +373,8 @@ def main():
         buffer_hours=settings.query_buffer_hours,
         overlap_minutes=QUERY_OVERLAP_MINUTES,
     )
+    bid_begin = _apply_lookback_floor(bid_begin, lookback_hours)
+    prebid_begin = _apply_lookback_floor(prebid_begin, lookback_hours)
     logger.info("입찰공고 조회 범위: %s ~ %s", bid_begin, bid_end)
     if run_prebid:
         logger.info("사전규격 조회 범위: %s ~ %s", prebid_begin, prebid_end)

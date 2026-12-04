@@ -155,3 +155,21 @@ def test_bid_api_key_uses_bid_secret_without_common_key(monkeypatch):
     monkeypatch.setenv("G2B_BID_API_KEY", "bid-key")
 
     assert bid_client._get_api_key() == "bid-key"
+
+
+def test_bid_api_key_unquotes_encoded_key_and_unwraps_item_dict(monkeypatch):
+    monkeypatch.delenv("G2B_API_KEY", raising=False)
+    monkeypatch.setenv("G2B_BID_API_KEY", "abc%2Bdef%2Fghi%3D%3D")
+    assert bid_client._get_api_key() == "abc+def/ghi=="
+
+    items, total = bid_client._extract_items(
+        {
+            "response": {
+                "header": {"resultCode": "00"},
+                "body": {"totalCount": 1, "items": {"item": _bid_item("R26BK9001")}},
+            }
+        }
+    )
+    assert total == 1
+    assert len(items) == 1
+    assert items[0]["bidNtceNo"] == "R26BK9001"

@@ -61,3 +61,4 @@ def test_lh_check_excludes_night_cron_and_briefing_passes_explicit_slots():
     brief_content = LH_BRIEFING_WORKFLOW.read_text(encoding="utf-8")
     assert "--slot AM" in brief_content
     assert "--slot PM" in brief_content
+    assert "--with-briefing-catchup" in Path(".github/workflows/lh_check.yml").read_text(encoding="utf-8")

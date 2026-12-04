@@ -16,9 +16,22 @@ on:
         required: false
         type: boolean
         default: true
+      lookback_hours:
+        description: '누락 복구용 소급 조회 시간(0이면 마지막 체크 기준)'
+        required: false
+        type: string
+        default: '0'
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'config/**'
+      - '.github/workflows/**'
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: bid-telegram-notice-check
@@ -68,6 +81,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           G2B_PREBID_API_KEY: ${{ secrets.G2B_PREBID_API_KEY }}
           G2B_BID_API_KEY: ${{ secrets.G2B_BID_API_KEY }}
+          LOOKBACK_HOURS: ${{ inputs.lookback_hours || '0' }}
         run: python -m src.main
 
       - name: Commit state changes
@@ -82,6 +96,12 @@ jobs:
             sleep $((i * 3))
           done
           exit 1
+
+      - name: Trigger stale LH check
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python -m src.utils.gh_dispatch lh_check.yml --ref "${{ github.ref_name }}"
 
       - name: Fail when notice checker failed
         if: steps.notice_check.outcome == 'failure'

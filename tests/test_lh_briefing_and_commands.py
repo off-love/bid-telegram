@@ -145,6 +145,64 @@ def test_briefing_friday_pm_includes_weekly_stats(monkeypatch, tmp_path):
     assert "<b>이번 주 요약</b>: 신규 공고 1건 · 공지 1건 · 상태변경 0건" in briefing_msg
 
 
+def test_maybe_send_due_briefing_catches_up_missed_slot_idempotently(monkeypatch, tmp_path):
+    state_path = tmp_path / "lh_state.json"
+    prefs_path = tmp_path / "lh_prefs.json"
+    extra_path = tmp_path / "holidays_extra.yaml"
+    sent = []
+
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1001")
+    monkeypatch.setattr("src.lh.state.load_subscribers", lambda mode="prebid": {"1001"})
+    monkeypatch.setattr(lh_main, "send_message", lambda msg, **kw: sent.append(msg) or True)
+
+    state = load_lh_state(state_path)
+    bootstrap_state(state, _sample_pans(), _sample_notices(), "2026-12-03T10:00:00+09:00")
+    check_res = lh_main.CheckResult(pans=_sample_pans(), notices=_sample_notices())
+
+    # 08:53 아직 목표시각(09:00) 전이면 보완 발송 안 함
+    assert (
+        lh_main.maybe_send_due_briefing(
+            state,
+            check_res,
+            now_dt=datetime(2026, 12, 4, 8, 53, tzinfo=KST),
+            state_path=state_path,
+            prefs_path=prefs_path,
+            extra_holidays_path=extra_path,
+        )
+        is False
+    )
+
+    # 10:15 오전 창 내 미발송 AM 브리핑 자동 보완 발송
+    assert (
+        lh_main.maybe_send_due_briefing(
+            state,
+            check_res,
+            now_dt=datetime(2026, 12, 4, 10, 15, tzinfo=KST),
+            state_path=state_path,
+            prefs_path=prefs_path,
+            extra_holidays_path=extra_path,
+        )
+        is True
+    )
+    assert len(sent) == 1
+    assert "아침 브리핑" in sent[0]
+    assert "2026-12-04_AM" in state["briefings_sent"]
+
+    # 같은 창 내 재호출 시 중복 발송 없음
+    assert (
+        lh_main.maybe_send_due_briefing(
+            state,
+            check_res,
+            now_dt=datetime(2026, 12, 4, 10, 45, tzinfo=KST),
+            state_path=state_path,
+            prefs_path=prefs_path,
+            extra_holidays_path=extra_path,
+        )
+        is False
+    )
+    assert len(sent) == 1
+
+
 def test_lh_commands_and_admin_guard(tmp_path):
     state_path = tmp_path / "lh_state.json"
     prefs_path = tmp_path / "lh_prefs.json"

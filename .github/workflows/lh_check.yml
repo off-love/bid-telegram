@@ -15,9 +15,19 @@ on:
         required: false
         type: boolean
         default: false
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/lh/**'
+      - 'src/telegram_bot.py'
+      - 'src/utils/**'
+      - 'config/holidays_extra.yaml'
+      - '.github/workflows/lh_check.yml'
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: lh-notice-check
@@ -54,7 +64,7 @@ jobs:
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             python -m src.lh.main --mode check --dry-run
           else
-            python -m src.lh.main --mode check
+            python -m src.lh.main --mode check --with-briefing-catchup
           fi
 
       - name: Commit LH state changes
@@ -71,6 +81,12 @@ jobs:
             sleep $((i * 3))
           done
           exit 1
+
+      - name: Trigger stale notice check
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python -m src.utils.gh_dispatch check_notices.yml --ref "${{ github.ref_name }}" --input ignore_quiet_hours=false
 
       - name: Fail when LH checker failed
         if: steps.lh_check.outcome == 'failure'

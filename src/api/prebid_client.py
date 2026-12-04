@@ -10,6 +10,7 @@ import logging
 import os
 import time
 from typing import Any
+from urllib.parse import unquote
 
 import requests
 
@@ -32,6 +33,8 @@ def _get_api_key() -> str:
         raise ValueError(
             "G2B_PREBID_API_KEY 또는 G2B_API_KEY 환경변수가 설정되지 않았습니다."
         )
+    if "%" in key:
+        key = unquote(key)
     return key
 
 
@@ -193,6 +196,8 @@ def _extract_items(response_data: dict[str, Any]) -> tuple[list[dict[str, Any]],
         total_count = 0
 
     items = body.get("items", [])
+    if isinstance(items, dict) and "item" in items:
+        items = items["item"]
     if not items:
         return [], total_count
 
