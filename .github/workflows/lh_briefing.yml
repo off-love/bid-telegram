@@ -2,14 +2,18 @@ name: LH 지적확정측량 정기 브리핑
 
 on:
   schedule:
-    # KST 평일 09:00 아침 브리핑 (08:43 1차, 08:52 2차, 09:04 백업)
-    - cron: '43 23 * * 0-4'
+    # KST 평일 09:00 아침 브리핑 (07:38 / 08:08 / 08:38 / 08:52 다중 트리거 + 09:08 백업)
+    - cron: '38 22 * * 0-4'
+    - cron: '8 23 * * 0-4'
+    - cron: '38 23 * * 0-4'
     - cron: '52 23 * * 0-4'
-    - cron: '4 0 * * 1-5'
-    # KST 평일 17:55 오후 브리핑 (17:33 1차, 17:46 2차, 18:04 백업)
-    - cron: '33 8 * * 1-5'
-    - cron: '46 8 * * 1-5'
-    - cron: '4 9 * * 1-5'
+    - cron: '8 0 * * 1-5'
+    # KST 평일 17:30 오후 브리핑 (16:08 / 16:38 / 17:08 / 17:22 다중 트리거 + 17:38 백업)
+    - cron: '8 7 * * 1-5'
+    - cron: '38 7 * * 1-5'
+    - cron: '8 8 * * 1-5'
+    - cron: '22 8 * * 1-5'
+    - cron: '38 8 * * 1-5'
   workflow_dispatch:
     inputs:
       slot:
@@ -31,6 +35,11 @@ on:
         required: false
         type: boolean
         default: false
+      ignore_dnd:
+        description: '방해금지 시간/휴일에도 수동 즉시 발송'
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -42,7 +51,7 @@ concurrency:
 jobs:
   send-lh-briefing:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 105
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -59,6 +68,27 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Determine briefing slot
+        id: slot_cfg
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            case "${{ github.event.schedule }}" in
+              *" 22 * * "*|*" 23 * * "*|*" 0 * * "*) echo "slot_args=--slot AM" >> "$GITHUB_OUTPUT" ;;
+              *" 7 * * "*|*" 8 * * "*) echo "slot_args=--slot PM" >> "$GITHUB_OUTPUT" ;;
+              *) echo "slot_args=--slot auto" >> "$GITHUB_OUTPUT" ;;
+            esac
+          else
+            echo "slot_args=--slot ${{ inputs.slot || 'auto' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Wait until briefing target
+        if: github.event_name == 'schedule'
+        run: python -m src.lh.main --mode briefing ${{ steps.slot_cfg.outputs.slot_args }} --wait-only
+
+      - name: Re-sync latest state after wait
+        if: github.event_name == 'schedule'
+        run: git pull --rebase origin "${{ github.ref_name }}"
+
       - name: Run LH Briefing
         id: lh_briefing
         continue-on-error: true
@@ -67,22 +97,16 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SUPER_ADMIN_CHAT_ID: ${{ secrets.SUPER_ADMIN_CHAT_ID }}
         run: |
-          args=(--mode briefing)
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            case "${{ github.event.schedule }}" in
-              *" 23 * * "*|*" 0 * * "*) args+=(--slot AM) ;;
-              *" 8 * * "*|*" 9 * * "*) args+=(--slot PM) ;;
-              *) args+=(--slot auto) ;;
-            esac
-          else
-            if [ -n "${{ inputs.slot }}" ]; then
-              args+=(--slot "${{ inputs.slot }}")
-            fi
+          args=(--mode briefing ${{ steps.slot_cfg.outputs.slot_args }})
+          if [ "${{ github.event_name }}" != "schedule" ]; then
             if [ "${{ inputs.no_wait }}" = "true" ]; then
               args+=(--no-wait)
             fi
             if [ "${{ inputs.dry_run }}" = "true" ]; then
               args+=(--dry-run)
+            fi
+            if [ "${{ inputs.ignore_dnd }}" = "true" ]; then
+              args+=(--force-send)
             fi
           fi
           python -m src.lh.main "${args[@]}"
@@ -94,6 +118,9 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           if [ -f data/lh_state.json ]; then
             git add data/lh_state.json
+          fi
+          if [ -f data/pending_lh.json ]; then
+            git add data/pending_lh.json
           fi
           git diff --staged --quiet || git commit -m "chore: update lh briefing state [skip ci]"
           for i in 1 2 3; do

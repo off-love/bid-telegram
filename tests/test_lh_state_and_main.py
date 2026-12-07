@@ -183,13 +183,17 @@ def test_recipients_default_to_all_subscribers_and_support_opt_out(monkeypatch, 
     assert get_lh_recipients("realtime", prefs_path) == {"1001", "1002", "1003"}
 
 
-def test_run_check_respects_quiet_hours_and_delivers_in_morning(monkeypatch, tmp_path):
+def test_run_check_respects_dnd_and_delivers_in_business_hours(monkeypatch, tmp_path):
+    from src.storage.pending_queue import pending_items
+
     state_path = tmp_path / "lh_state.json"
     prefs_path = tmp_path / "lh_prefs.json"
+    queue_path = tmp_path / "pending_lh.json"
     sent = []
 
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "1001")
     monkeypatch.delenv("IGNORE_QUIET_HOURS", raising=False)
+    monkeypatch.delenv("IGNORE_DND", raising=False)
     monkeypatch.setattr("src.lh.state.load_subscribers", lambda mode="prebid": {"1001"})
     monkeypatch.setattr(lh_main, "fetch_pans", lambda **kw: [_pan("LR1", "02", "접수중")])
     monkeypatch.setattr(lh_main, "fetch_notices", lambda **kw: [_notice("35")])
@@ -198,25 +202,47 @@ def test_run_check_respects_quiet_hours_and_delivers_in_morning(monkeypatch, tmp
     state = load_lh_state(state_path)
     state["bootstrapped"] = True
 
+    # 1. 방해금지(새벽 02:00 / 평일 업무시간 외 08:30 / 일요일) -> 발송 안 하고 대기열 저장
     res_night = lh_main.run_check(
         state,
         now_dt=datetime(2026, 12, 3, 2, 0, tzinfo=KST),
         state_path=state_path,
         prefs_path=prefs_path,
-        respect_quiet_hours=True,
+        respect_dnd=True,
+        queue_path=queue_path,
     )
-    assert res_night.new_pan_count == 0
+    assert res_night.new_pan_count == 1
+    assert res_night.new_notice_count == 1
     assert sent == []
-    assert "LR1" not in state["pans"]
+    assert "LR1" in state["pans"]
+    assert "35" in state["notices"]
+    assert len(pending_items("lh", path=queue_path)) == 2
 
-    res_morning = lh_main.run_check(
+    # 2. 업무 시작 전(08:30) 재체크해도 여전히 방해금지이므로 대기열 유지·미발송
+    res_early = lh_main.run_check(
         state,
         now_dt=datetime(2026, 12, 3, 8, 30, tzinfo=KST),
         state_path=state_path,
         prefs_path=prefs_path,
-        respect_quiet_hours=True,
+        respect_dnd=True,
+        queue_path=queue_path,
     )
-    assert res_morning.new_pan_count == 1
-    assert res_morning.new_notice_count == 1
-    assert "LR1" in state["pans"]
-    assert len(sent) == 2
+    assert res_early.new_pan_count == 0
+    assert sent == []
+    assert len(pending_items("lh", path=queue_path)) == 2
+
+    # 3. 업무시간(09:05) 도래 시 대기열 2건(+안내 헤더 1건) 즉시 발송 후 대기열 비움
+    res_morning = lh_main.run_check(
+        state,
+        now_dt=datetime(2026, 12, 3, 9, 5, tzinfo=KST),
+        state_path=state_path,
+        prefs_path=prefs_path,
+        respect_dnd=True,
+        queue_path=queue_path,
+    )
+    assert res_morning.had_delivery_failures is False
+    assert len(sent) == 3
+    assert "방해금지 시간 접수 알림" in sent[0]
+    assert "LR1" in sent[1]
+    assert "구리갈매" in sent[2]
+    assert pending_items("lh", path=queue_path) == []

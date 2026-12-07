@@ -36,6 +36,8 @@ from src.lh.commands import (
     handle_lh_command,
     is_lh_command,
 )
+from src.storage.pending_queue import pending_items
+from src.utils.business_hours import get_dnd_reason, load_business_hours
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +145,7 @@ def _send_help(chat_id: str) -> None:
         "/lh_notice [n] - 최근 공지 목록 (기본 5건)",
         "/lh_result [키워드] - 선정 결과 공지 검색",
         "/lh_on / /lh_off - LH 실시간 알림 켜기/끄기",
-        "/briefing_on / /briefing_off - 평일 09:00·17:55 브리핑 켜기/끄기",
+        "/briefing_on / /briefing_off - 평일 09:00·17:30 브리핑 켜기/끄기",
     ]
 
     if is_admin(chat_id):
@@ -246,14 +248,20 @@ def _send_report(chat_id: str, mode: str = "prebid") -> None:
     keywords = get_profile_keywords(DEFAULT_PROFILE_NAME)
     last_bid = state.get("last_check_bid") or state.get("last_check") or "-"
     last_prebid = state.get("last_check_prebid") or state.get("last_check") or "-"
+    biz_hours = load_business_hours()
+    dnd_reason = get_dnd_reason()
+    dnd_status = f"방해금지 ({dnd_reason})" if dnd_reason else f"업무시간 ({biz_hours.label})"
+    g2b_pending = len(pending_items("g2b"))
     lines = [
         "📊 <b>운영 리포트</b>",
+        f"알림 상태: <b>{_escape_html(dnd_status)}</b>",
         f"구독자 수: <b>{get_subscriber_count(mode)}</b>",
         f"키워드 수: <b>{len(keywords)}</b>",
         f"마지막 성공 체크(입찰): <code>{_escape_html(last_bid)}</code>",
         f"마지막 성공 체크(사전): <code>{_escape_html(last_prebid)}</code>",
         f"입찰공고 알림 기록: <b>{len(state.get('notified_bids', {}))}</b>",
         f"사전규격 알림 기록: <b>{len(state.get('notified_prebids', {}))}</b>",
+        f"대기 알림(나라장터): <b>{g2b_pending}건</b>",
         f"텔레그램 offset: <code>{_escape_html(state.get('telegram_offset_prebid', 0))}</code>",
     ]
     try:
@@ -271,8 +279,9 @@ def _handle_command(chat_id: str, text: str, mode: str = "prebid") -> None:
         add_subscriber(str(chat_id), mode=mode)
         _send_reply(chat_id,
             "안녕하세요! 🏗️ <b>나라장터 · LH 입찰 알림 봇</b>입니다.\n\n"
-            "• 나라장터: 주간 30분마다, 야간/주말 2시간마다 새 공고를 확인합니다.\n"
-            "• LH 지적확정측량: 새 공고·공지 알림 및 평일(09:00 / 17:55) 브리핑을 보냅니다.\n\n"
+            "• 나라장터: 영업일 업무시간(09:00~18:00) 30분마다 알림을 보냅니다.\n"
+            "• LH 지적확정측량: 새 공고·공지 알림 및 영업일(09:00 / 17:30) 브리핑을 보냅니다.\n"
+            "• 휴일·업무시간 외에는 방해금지 모드로 대기열에 저장했다가 업무시간에 전달합니다.\n\n"
             "<b>명령어:</b>\n"
             "/subscribe - 알림 구독\n"
             "/unsubscribe - 알림 구독 취소\n"

@@ -28,6 +28,7 @@ from src.lh.formatter import (
 )
 from src.lh.holiday import get_non_working_reason
 from src.lh.models import LhNotice, LhPan
+from src.storage.pending_queue import deliver_pending, enqueue
 from src.lh.state import (
     apply_silent_status_updates,
     bootstrap_state,
@@ -43,10 +44,13 @@ from src.lh.state import (
     update_snapshot,
 )
 from src.telegram_bot import broadcast_message, send_message
+from src.utils.business_hours import (
+    get_active_dnd_reason,
+    is_dnd_active,
+    is_dnd_override,
+)
 from src.utils.time_utils import (
     KST,
-    is_quiet_hours,
-    is_quiet_hours_disabled,
     now_kst,
 )
 
@@ -59,35 +63,33 @@ logger = logging.getLogger("lh.main")
 
 OVERFLOW_ALERT_LIMIT = 10
 CONSECUTIVE_FAILURE_THRESHOLD = 6
-MAX_BRIEFING_WAIT_SECONDS = 35 * 60
+MAX_BRIEFING_WAIT_SECONDS = 90 * 60
 BRIEFING_DELAY_MINUTES = 40
 
 BRIEFING_SLOTS: dict[str, tuple[int, int, str]] = {
     "AM": (9, 0, "아침 브리핑"),
-    "PM": (17, 55, "오후 브리핑"),
+    "PM": (17, 30, "오후 브리핑"),
 }
 
-BRIEFING_WINDOWS: dict[str, tuple[tuple[int, int], tuple[int, int]]] = {
-    "AM": ((8, 20), (12, 59)),
-    "PM": ((17, 15), (21, 59)),
-}
-
-BRIEFING_CATCHUP_WINDOWS: dict[str, tuple[tuple[int, int], tuple[int, int]]] = {
-    "AM": ((9, 0), (12, 59)),
-    "PM": ((17, 55), (21, 59)),
-}
+# 브리핑 발송 가능 구간(KST). GitHub Actions cron 지연(수 시간)에도 당일 브리핑이 누락되지 않도록
+# AM은 09:00~17:29 전체, PM은 17:30 이후(업무시간 내) 보완 발송한다. 업무시간 외에는 방해금지로 차단된다.
 
 
-def _in_hm_window(hm: tuple[int, int], window: tuple[tuple[int, int], tuple[int, int]]) -> bool:
-    return window[0] <= hm <= window[1]
+def _slot_target(slot: str, dt: datetime) -> datetime:
+    hour, minute, _ = BRIEFING_SLOTS[slot]
+    return dt.replace(hour=hour, minute=minute, second=0, microsecond=0)
 
 
-def _is_within_briefing_window(slot: str, dt: datetime) -> bool:
-    """해당 브리핑 슬롯의 허용 발송 시간 창(KST) 내인지 반환한다."""
-    window = BRIEFING_WINDOWS.get(slot)
-    if window is None:
-        return True
-    return _in_hm_window((dt.hour, dt.minute), window)
+def _due_briefing_slot(dt: datetime) -> str | None:
+    """현재 시각 기준 발송해야 할 브리핑 슬롯(AM/PM). 아직 이르면 None."""
+    hm = (dt.hour, dt.minute)
+    am_h, am_m, _ = BRIEFING_SLOTS["AM"]
+    pm_h, pm_m, _ = BRIEFING_SLOTS["PM"]
+    if hm >= (pm_h, pm_m):
+        return "PM"
+    if hm >= (am_h, am_m):
+        return "AM"
+    return None
 
 
 @dataclass
@@ -174,18 +176,25 @@ def run_check(
     dry_run: bool = False,
     state_path: Path | None = None,
     prefs_path: Path | None = None,
+    respect_dnd: bool | None = None,
     respect_quiet_hours: bool = False,
+    queue_path: Path | None = None,
+    extra_holidays_path: Path | None = None,
 ) -> CheckResult:
-    """LH 공고·공지사항을 수집해 신규 및 상태변경을 감지하고 알림을 발송한다."""
+    """LH 공고·공지사항을 수집해 신규 및 상태변경을 감지하고 알림을 발송한다.
+
+    respect_dnd=True(또는 하위호환 respect_quiet_hours=True)이고 방해금지(휴일·업무시간 외)이면
+    알림을 발송하지 않고 대기열에 저장한 뒤 확인됨으로 기록한다. 업무시간이면 대기열부터 발송한다.
+    """
     current = now_dt or now_kst()
-    if (
-        respect_quiet_hours
-        and not dry_run
-        and not is_quiet_hours_disabled()
-        and is_quiet_hours(current)
-    ):
-        logger.info("방해금지 시간대(22:00~08:00 KST)이므로 LH 수시 알림을 보류합니다.")
-        return CheckResult(pans=[], notices=[])
+    apply_dnd = respect_quiet_hours if respect_dnd is None else respect_dnd
+    defer_reason = (
+        get_active_dnd_reason(current, extra_holidays_path=extra_holidays_path)
+        if (apply_dnd and not dry_run)
+        else None
+    )
+    if defer_reason is not None:
+        logger.info("방해금지 모드(%s): LH 신규 알림은 대기열에 저장 후 업무시간에 발송합니다.", defer_reason)
 
     now_iso_str = current.isoformat()
 
@@ -211,6 +220,16 @@ def run_check(
             save_lh_state(state, state_path)
         return CheckResult(pans=pans, notices=notices, bootstrapped=True)
 
+    result = CheckResult(pans=pans, notices=notices)
+    recipients: set[str] = set()
+    if not dry_run and defer_reason is None:
+        recipients = get_lh_recipients("realtime", prefs_path=prefs_path)
+        if recipients:
+            _, pending_failed = deliver_pending(
+                "lh", lambda message: _send_to_recipients(message, recipients), path=queue_path
+            )
+            result.had_delivery_failures = result.had_delivery_failures or pending_failed
+
     new_pans, status_changes, new_notices = detect_changes(state, pans, notices)
     apply_silent_status_updates(state, pans, now_iso_str)
 
@@ -222,12 +241,22 @@ def run_check(
         len(new_notices),
     )
 
-    result = CheckResult(pans=pans, notices=notices)
     today = current.date()
 
+    def _dispatch(message: str, key: str, label: str) -> bool:
+        """업무시간이면 즉시 발송, 방해금지면 대기열 저장. 처리 완료 여부를 반환."""
+        if dry_run:
+            logger.info("[DRY-RUN] %s:\n%s", label, message)
+            return True
+        if defer_reason is not None:
+            enqueue("lh", key, message, reason=defer_reason, queued_at=current, path=queue_path)
+            return True
+        ok, hard_fail = _send_to_recipients(message, recipients)
+        result.had_delivery_failures = result.had_delivery_failures or hard_fail
+        return ok
+
     if total_events > 0:
-        recipients = set() if dry_run else get_lh_recipients("realtime", prefs_path=prefs_path)
-        if not dry_run and not recipients:
+        if not dry_run and defer_reason is None and not recipients:
             logger.warning("LH 실시간 알림 수신자가 없어 상태 기록을 보류합니다.")
             state["last_success"] = now_iso_str
             update_snapshot(state, pans, notices, now_iso_str)
@@ -238,14 +267,7 @@ def run_check(
             summary_msg = format_lh_overflow_summary(
                 len(new_pans), len(status_changes), len(new_notices)
             )
-            if dry_run:
-                logger.info("[DRY-RUN] 폭주 가드 요약 메시지:\n%s", summary_msg)
-                delivered = True
-            else:
-                delivered, hard_fail = _send_to_recipients(summary_msg, recipients)
-                result.had_delivery_failures = result.had_delivery_failures or hard_fail
-
-            if delivered:
+            if _dispatch(summary_msg, f"overflow:{now_iso_str}", "폭주 가드 요약 메시지"):
                 for pan in new_pans:
                     mark_pan_seen(state, pan, now_iso_str)
                     result.new_pan_count += 1
@@ -258,37 +280,20 @@ def run_check(
         else:
             for pan in new_pans:
                 msg = format_lh_pan(pan, today=today)
-                if dry_run:
-                    logger.info("[DRY-RUN] 신규 공고:\n%s", msg)
-                    ok = True
-                else:
-                    ok, hard_fail = _send_to_recipients(msg, recipients)
-                    result.had_delivery_failures = result.had_delivery_failures or hard_fail
-                if ok:
+                if _dispatch(msg, f"pan:{pan.lre_pan_no}", "신규 공고"):
                     mark_pan_seen(state, pan, now_iso_str)
                     result.new_pan_count += 1
 
             for pan, _, old_nm in status_changes:
                 msg = format_lh_status_change(pan, old_nm, today=today)
-                if dry_run:
-                    logger.info("[DRY-RUN] 상태변경:\n%s", msg)
-                    ok = True
-                else:
-                    ok, hard_fail = _send_to_recipients(msg, recipients)
-                    result.had_delivery_failures = result.had_delivery_failures or hard_fail
-                if ok:
+                key = f"status:{pan.lre_pan_no}:{pan.status_cd}"
+                if _dispatch(msg, key, "상태변경"):
                     mark_pan_seen(state, pan, now_iso_str)
                     result.status_change_count += 1
 
             for notice in new_notices:
                 msg = format_lh_notice(notice)
-                if dry_run:
-                    logger.info("[DRY-RUN] 신규 공지:\n%s", msg)
-                    ok = True
-                else:
-                    ok, hard_fail = _send_to_recipients(msg, recipients)
-                    result.had_delivery_failures = result.had_delivery_failures or hard_fail
-                if ok:
+                if _dispatch(msg, f"notice:{notice.annc_fcts_sn}", "신규 공지"):
                     mark_notice_seen(state, notice, now_iso_str)
                     result.new_notice_count += 1
 
@@ -305,7 +310,10 @@ def resolve_briefing_slot(slot_arg: str, now_dt: datetime) -> str:
     normalized = slot_arg.strip().upper()
     if normalized in BRIEFING_SLOTS:
         return normalized
-    return "AM" if now_dt.hour < 13 else "PM"
+    pm_target = _slot_target("PM", now_dt)
+    if now_dt >= pm_target - timedelta(seconds=MAX_BRIEFING_WAIT_SECONDS):
+        return "PM"
+    return "AM"
 
 
 def _deliver_briefing(
@@ -378,21 +386,15 @@ def maybe_send_due_briefing(
     extra_holidays_path: Path | None = None,
     force_send: bool = False,
 ) -> bool:
-    """수시 체크 시 허용 창 내 미발송 정기 브리핑이 있으면 보완 발송한다."""
+    """수시 체크 시 영업일 업무시간 내 미발송 정기 브리핑이 있으면 보완 발송한다."""
     if dry_run or check_res.bootstrapped:
         return False
 
     current = now_dt or now_kst()
-    if not force_send and not is_quiet_hours_disabled() and is_quiet_hours(current):
-        return False
-    if get_non_working_reason(current.date(), extra_path=extra_holidays_path) is not None:
+    if not force_send and is_dnd_active(current, extra_holidays_path=extra_holidays_path):
         return False
 
-    hm = (current.hour, current.minute)
-    due_slot = next(
-        (slot for slot, window in BRIEFING_CATCHUP_WINDOWS.items() if _in_hm_window(hm, window)),
-        None,
-    )
+    due_slot = _due_briefing_slot(current)
     if due_slot is None:
         return False
 
@@ -400,8 +402,7 @@ def maybe_send_due_briefing(
     if slot_key in state.get("briefings_sent", {}):
         return False
 
-    hour, minute, _ = BRIEFING_SLOTS[due_slot]
-    target_dt = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    target_dt = _slot_target(due_slot, current)
     is_delayed = (current - target_dt) > timedelta(minutes=BRIEFING_DELAY_MINUTES)
     logger.info("미발송 LH 정기 브리핑 보완 발송 시도: %s", slot_key)
     return _deliver_briefing(
@@ -420,39 +421,29 @@ def maybe_send_due_briefing(
 def run_briefing(
     slot_arg: str = "auto",
     no_wait: bool = False,
+    wait_only: bool = False,
     dry_run: bool = False,
+    force_send: bool = False,
     now_fn: Callable[[], datetime] = now_kst,
     sleep_fn: Callable[[float], None] = time.sleep,
     state_path: Path | None = None,
     prefs_path: Path | None = None,
     extra_holidays_path: Path | None = None,
+    queue_path: Path | None = None,
 ) -> bool:
-    """평일(공휴일 제외) 09:00 / 17:55 정기 브리핑을 발송한다.
+    """평일(공휴일 제외) 09:00 / 17:30 정기 브리핑을 발송한다.
 
     Returns:
         브리핑을 실제로 발송했으면 True, 휴일·중복 등으로 건너뛰었으면 False.
     """
     current = now_fn()
     non_working = get_non_working_reason(current.date(), extra_path=extra_holidays_path)
-    if non_working is not None:
+    if non_working is not None and not (force_send or is_dnd_override()):
         logger.info("영업일이 아니므로 브리핑을 건너뜁니다 (%s: %s)", current.date(), non_working)
         return False
 
     slot = resolve_briefing_slot(slot_arg, current)
-    hour, minute, _ = BRIEFING_SLOTS[slot]
     slot_key = f"{current.date().isoformat()}_{slot}"
-
-    if not no_wait:
-        if not is_quiet_hours_disabled() and is_quiet_hours(current):
-            logger.info("방해금지 시간대(22:00~08:00 KST)이므로 브리핑(%s)을 건너뜁니다.", slot_key)
-            return False
-        if not _is_within_briefing_window(slot, current):
-            logger.info(
-                "브리핑 허용 시간 창 밖(%s, 현재 %s)이므로 지연/조기 실행을 건너뜁니다.",
-                slot,
-                current.strftime("%H:%M"),
-            )
-            return False
 
     state = load_lh_state(state_path)
     cleanup_old_briefings(state, now_dt=current)
@@ -461,21 +452,46 @@ def run_briefing(
         logger.info("이미 발송 완료된 브리핑 슬롯입니다: %s", slot_key)
         return False
 
-    target_dt = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if not no_wait and current < target_dt:
-        wait_sec = (target_dt - current).total_seconds()
-        if wait_sec <= MAX_BRIEFING_WAIT_SECONDS:
+    target_dt = _slot_target(slot, current)
+    if not no_wait:
+        if current < target_dt:
+            wait_sec = (target_dt - current).total_seconds()
+            if wait_sec > MAX_BRIEFING_WAIT_SECONDS:
+                logger.info(
+                    "목표 시각까지 %.0f초(> %d초) 남아 조기 발송을 건너뜁니다.",
+                    wait_sec,
+                    MAX_BRIEFING_WAIT_SECONDS,
+                )
+                return False
+            if not force_send and is_dnd_active(target_dt, extra_holidays_path=extra_holidays_path):
+                logger.info("목표 시각(%s)이 방해금지 시간이므로 브리핑을 건너뜁니다.", target_dt.strftime("%H:%M"))
+                return False
             logger.info("브리핑 목표 시각(%s)까지 %.0f초 대기합니다.", target_dt.strftime("%H:%M"), wait_sec)
             sleep_fn(wait_sec)
             current = now_fn()
-            if not is_quiet_hours_disabled() and is_quiet_hours(current):
-                logger.info("대기 후 방해금지 시간대로 진입하여 브리핑(%s)을 건너뜁니다.", slot_key)
-                return False
-        else:
+
+        if wait_only:
+            return False
+
+        if not force_send and is_dnd_active(current, extra_holidays_path=extra_holidays_path):
             logger.info(
-                "목표 시각까지 %.0f초(> %d초) 남아 조기 발송을 건너뜁니다.",
-                wait_sec,
-                MAX_BRIEFING_WAIT_SECONDS,
+                "방해금지 시간대(%s)이므로 브리핑(%s)을 건너뜁니다.",
+                current.strftime("%H:%M"),
+                slot_key,
+            )
+            return False
+
+        if slot == "AM" and current >= _slot_target("PM", current):
+            logger.info("이미 오후 브리핑 시각 이후이므로 아침 브리핑(%s)을 건너뜁니다.", slot_key)
+            return False
+    else:
+        if wait_only:
+            return False
+        if not force_send and is_dnd_active(current, extra_holidays_path=extra_holidays_path):
+            logger.info(
+                "방해금지 시간대(%s)이므로 브리핑(%s)을 건너뜁니다.",
+                current.strftime("%H:%M"),
+                slot_key,
             )
             return False
 
@@ -489,6 +505,9 @@ def run_briefing(
             dry_run=dry_run,
             state_path=state_path,
             prefs_path=prefs_path,
+            respect_dnd=not force_send,
+            queue_path=queue_path,
+            extra_holidays_path=extra_holidays_path,
         )
     except LhApiError as exc:
         _handle_fetch_failure(state, exc, dry_run=dry_run, state_path=state_path)
@@ -520,6 +539,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--mode", choices=("check", "briefing"), default="check")
     parser.add_argument("--slot", choices=("auto", "AM", "PM"), default="auto")
     parser.add_argument("--no-wait", action="store_true", help="브리핑 목표 시각 대기를 건너뜁니다.")
+    parser.add_argument("--wait-only", action="store_true", help="브리핑 목표 시각까지 대기만 하고 종료합니다.")
     parser.add_argument("--dry-run", action="store_true", help="텔레그램 발송 및 상태 저장 없이 출력만 수행합니다.")
     parser.add_argument("--force-send", action="store_true", help="방해금지 시간대에도 즉시 발송합니다.")
     parser.add_argument(
@@ -529,7 +549,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(argv)
 
-    _validate_env(args.dry_run)
+    _validate_env(args.dry_run or args.wait_only)
 
     if args.mode == "check":
         state = load_lh_state()
@@ -538,7 +558,7 @@ def main(argv: list[str] | None = None) -> None:
             res = run_check(
                 state,
                 dry_run=args.dry_run,
-                respect_quiet_hours=not args.force_send,
+                respect_dnd=not args.force_send,
             )
             if args.with_briefing_catchup:
                 maybe_send_due_briefing(
@@ -561,7 +581,9 @@ def main(argv: list[str] | None = None) -> None:
             run_briefing(
                 slot_arg=args.slot,
                 no_wait=args.no_wait,
+                wait_only=args.wait_only,
                 dry_run=args.dry_run,
+                force_send=args.force_send,
             )
         except Exception as exc:
             logger.error("LH 정기 브리핑 실행 실패: %s", exc, exc_info=True)

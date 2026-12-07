@@ -2,16 +2,25 @@ name: LH 지적확정측량 수시 체크
 
 on:
   schedule:
-    # KST 평일 08:23~20:53: 30분 간격 (나라장터 :11/:41, 입찰톡 :07/:37, 정각 피크 회피)
-    - cron: '23,53 23 * * 0-4'
-    - cron: '23,53 0-11 * * 1-5'
-    # KST 주말 주간 08:23~20:23: 3시간 간격 (야간 22:00~07:59 미실행)
-    - cron: '23 23 * * 5,6'
-    - cron: '23 2-11/3 * * 0,6'
+    # KST 평일 업무 시작 직후(09:04): 대기열 발송 및 아침 브리핑 보완
+    - cron: '4 0 * * 1-5'
+    # KST 평일 업무시간 09:23~17:53: 30분 간격 (나라장터 :11/:41, 입찰톡 :07/:37, 정각 피크 회피)
+    - cron: '23,53 0-8 * * 1-5'
+    # KST 평일 오후 브리핑 직후(17:38): PM 브리핑 보완
+    - cron: '38 8 * * 1-5'
+    # KST 업무시간 외(야간·이른아침 매일 20:23, 23:23, 02:23, 05:23, 08:23): 3시간 간격 대기열 저장
+    - cron: '23 11,14,17,20,23 * * *'
+    # KST 주말 주간(11:23, 14:23, 17:23): 3시간 간격 대기열 저장
+    - cron: '23 2,5,8 * * 0,6'
   workflow_dispatch:
     inputs:
       dry_run:
         description: '알림·저장 없이 연결/수집만 테스트'
+        required: false
+        type: boolean
+        default: false
+      ignore_dnd:
+        description: '방해금지 시간/휴일에도 즉시 발송'
         required: false
         type: boolean
         default: false
@@ -20,9 +29,11 @@ on:
       - main
     paths:
       - 'src/lh/**'
+      - 'src/storage/pending_queue.py'
       - 'src/telegram_bot.py'
       - 'src/utils/**'
       - 'config/holidays_extra.yaml'
+      - 'config/business_hours.yaml'
       - '.github/workflows/lh_check.yml'
 
 permissions:
@@ -61,11 +72,16 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SUPER_ADMIN_CHAT_ID: ${{ secrets.SUPER_ADMIN_CHAT_ID }}
         run: |
+          args=(--mode check)
           if [ "${{ inputs.dry_run }}" = "true" ]; then
-            python -m src.lh.main --mode check --dry-run
+            args+=(--dry-run)
           else
-            python -m src.lh.main --mode check --with-briefing-catchup
+            args+=(--with-briefing-catchup)
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.ignore_dnd }}" = "true" ]; then
+              args+=(--force-send)
+            fi
           fi
+          python -m src.lh.main "${args[@]}"
 
       - name: Commit LH state changes
         if: always()
@@ -74,6 +90,9 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           if [ -f data/lh_state.json ]; then
             git add data/lh_state.json
+          fi
+          if [ -f data/pending_lh.json ]; then
+            git add data/pending_lh.json
           fi
           git diff --staged --quiet || git commit -m "chore: update lh state [skip ci]"
           for i in 1 2 3; do

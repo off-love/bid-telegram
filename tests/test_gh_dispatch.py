@@ -22,14 +22,19 @@ def test_dispatch_if_stale_triggers_only_when_stale_and_in_window(monkeypatch):
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
 
     posts = []
-    # 1. 야간 시간대(07:30 KST)에는 보완 디스패치 생략
-    assert (
-        gh_dispatch.dispatch_if_stale(
-            "check_notices.yml",
-            now_dt=datetime(2026, 12, 4, 7, 30, tzinfo=KST),
+    # 1. 방해금지 시간대(07:30, 18:05 평일 업무외, 토요일)에는 보완 디스패치 생략
+    for non_biz_dt in (
+        datetime(2026, 12, 4, 7, 30, tzinfo=KST),
+        datetime(2026, 12, 4, 18, 5, tzinfo=KST),
+        datetime(2026, 12, 5, 11, 0, tzinfo=KST),
+    ):
+        assert (
+            gh_dispatch.dispatch_if_stale(
+                "check_notices.yml",
+                now_dt=non_biz_dt,
+            )
+            is False
         )
-        is False
-    )
 
     # 2. 이미 실행 중/대기 중이면 생략
     monkeypatch.setattr(

@@ -92,12 +92,13 @@ def test_briefing_skips_delayed_and_early_out_of_window_runs(monkeypatch, tmp_pa
     monkeypatch.setattr(lh_main, "fetch_notices", lambda **kw: _sample_notices())
     monkeypatch.setattr(lh_main, "send_message", lambda msg, **kw: sent.append(msg) or True)
 
-    # 새벽 지연 실행 (03:31, 06:39) 및 오후 조기/창밖 실행 (13:32, 15:05) 모두 건너뜀
+    # 새벽 지연 실행 (03:31, 06:39), 오후 조기/창밖 실행 (13:32, 15:05), 업무시간 외 지연(18:05) 모두 건너뜀
     for slot, dt in [
         ("AM", datetime(2026, 12, 3, 3, 31, tzinfo=KST)),
         ("AM", datetime(2026, 12, 1, 6, 39, tzinfo=KST)),
         ("PM", datetime(2026, 11, 30, 13, 32, tzinfo=KST)),
         ("PM", datetime(2026, 12, 2, 15, 5, tzinfo=KST)),
+        ("PM", datetime(2026, 12, 7, 18, 5, tzinfo=KST)),
     ]:
         ok = lh_main.run_briefing(
             slot_arg=slot,
@@ -129,11 +130,11 @@ def test_briefing_friday_pm_includes_weekly_stats(monkeypatch, tmp_path):
     bootstrap_state(state, _sample_pans()[1:], _sample_notices()[1:], "2026-12-02T10:00:00+09:00")
     save_lh_state(state, state_path)
 
-    # 금요일 17:55 PM 브리핑 실행 시 LR3(신규1), 35(신규1) 반영
+    # 금요일 17:30 PM 브리핑 실행 시 LR3(신규1), 35(신규1) 반영
     ok_pm = lh_main.run_briefing(
         slot_arg="PM",
         no_wait=True,
-        now_fn=lambda: datetime(2026, 12, 4, 17, 55, tzinfo=KST),
+        now_fn=lambda: datetime(2026, 12, 4, 17, 30, tzinfo=KST),
         state_path=state_path,
         prefs_path=prefs_path,
         extra_holidays_path=extra_path,
@@ -201,6 +202,102 @@ def test_maybe_send_due_briefing_catches_up_missed_slot_idempotently(monkeypatch
         is False
     )
     assert len(sent) == 1
+
+
+def test_briefing_long_wait_only_and_2026_12_07_recovery_scenarios(monkeypatch, tmp_path):
+    state_path = tmp_path / "lh_state.json"
+    prefs_path = tmp_path / "lh_prefs.json"
+    extra_path = tmp_path / "holidays_extra.yaml"
+    sent = []
+    slept = []
+
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1001")
+    monkeypatch.delenv("IGNORE_DND", raising=False)
+    monkeypatch.delenv("IGNORE_QUIET_HOURS", raising=False)
+    monkeypatch.setattr("src.lh.state.load_subscribers", lambda mode="prebid": {"1001"})
+    monkeypatch.setattr(lh_main, "fetch_pans", lambda **kw: _sample_pans())
+    monkeypatch.setattr(lh_main, "fetch_notices", lambda **kw: _sample_notices())
+    monkeypatch.setattr(lh_main, "send_message", lambda msg, **kw: sent.append(msg) or True)
+
+    state = load_lh_state(state_path)
+    bootstrap_state(state, _sample_pans(), _sample_notices(), "2026-12-06T10:00:00+09:00")
+    save_lh_state(state, state_path)
+
+    # 1. 07:38 조기 트리거 + wait_only=True -> 82분(4920초) 대기만 하고 발송 안 함
+    wait_times = [
+        datetime(2026, 12, 7, 7, 38, tzinfo=KST),
+        datetime(2026, 12, 7, 9, 0, tzinfo=KST),
+    ]
+    ok_wait = lh_main.run_briefing(
+        slot_arg="AM",
+        wait_only=True,
+        now_fn=lambda: wait_times.pop(0),
+        sleep_fn=slept.append,
+        state_path=state_path,
+        prefs_path=prefs_path,
+        extra_holidays_path=extra_path,
+    )
+    assert ok_wait is False
+    assert slept == [4920.0]
+    assert sent == []
+
+    # 2. 13:38 지연 실행 시 AM 브리핑 정상 보완 발송 ('지연 발송' 표시 포함)
+    ok_delayed_am = lh_main.run_briefing(
+        slot_arg="AM",
+        now_fn=lambda: datetime(2026, 12, 7, 13, 38, tzinfo=KST),
+        sleep_fn=slept.append,
+        state_path=state_path,
+        prefs_path=prefs_path,
+        extra_holidays_path=extra_path,
+    )
+    assert ok_delayed_am is True
+    assert "아침 브리핑" in sent[-1]
+    assert "지연 발송" in sent[-1]
+    assert "2026-12-07_AM" in load_lh_state(state_path)["briefings_sent"]
+
+    # 3. 17:40에 AM 슬롯 실행 시 이미 PM 시각이므로 건너뜀
+    assert (
+        lh_main.run_briefing(
+            slot_arg="AM",
+            now_fn=lambda: datetime(2026, 12, 7, 17, 40, tzinfo=KST),
+            state_path=state_path,
+            prefs_path=prefs_path,
+            extra_holidays_path=extra_path,
+        )
+        is False
+    )
+
+    # 4. 17:39 수시 체크 보완 발송으로 PM 브리핑 발송
+    state_pm = load_lh_state(state_path)
+    check_res = lh_main.CheckResult(pans=_sample_pans(), notices=_sample_notices())
+    assert (
+        lh_main.maybe_send_due_briefing(
+            state_pm,
+            check_res,
+            now_dt=datetime(2026, 12, 7, 17, 39, tzinfo=KST),
+            state_path=state_path,
+            prefs_path=prefs_path,
+            extra_holidays_path=extra_path,
+        )
+        is True
+    )
+    assert "오후 브리핑" in sent[-1]
+    assert "2026-12-07_PM" in state_pm["briefings_sent"]
+
+    # 5. 18:05 방해금지 시간대에는 미발송 슬롯이어도 보완 브리핑 차단
+    state_dnd = load_lh_state(state_path)
+    state_dnd["briefings_sent"].pop("2026-12-07_PM", None)
+    assert (
+        lh_main.maybe_send_due_briefing(
+            state_dnd,
+            check_res,
+            now_dt=datetime(2026, 12, 7, 18, 5, tzinfo=KST),
+            state_path=state_path,
+            prefs_path=prefs_path,
+            extra_holidays_path=extra_path,
+        )
+        is False
+    )
 
 
 def test_lh_commands_and_admin_guard(tmp_path):

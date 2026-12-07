@@ -2,17 +2,16 @@ name: 나라장터 공고 체크
 
 on:
   schedule:
-    # KST 월~금 08:11~21:41: 입찰공고 + 사전규격 30분 간격 (야간 22:00~07:59 발송 안 함)
-    # 입찰톡(:07/:37)과 정각/15/30/45 피크를 피하기 위해 :11/:41을 사용합니다.
-    - cron: '11,41 23 * * 0-4'
-    - cron: '11,41 0-12 * * 1-5'
-    # KST 토~일 08:11~20:11: 2시간 간격
-    - cron: '11 23 * * 5,6'
-    - cron: '11 1-11/2 * * 0,6'
+    # KST 평일 업무시간 09:11~17:41: 30분 간격 즉시 발송 (입찰톡 :07/:37 및 정각/15/30/45 피크 회피)
+    - cron: '11,41 0-8 * * 1-5'
+    # KST 업무시간 외(야간·이른아침 매일 20:11, 23:11, 02:11, 05:11, 08:11): 3시간 간격 대기열 저장
+    - cron: '11 11,14,17,20,23 * * *'
+    # KST 주말 주간(11:11, 14:11, 17:11): 3시간 간격 대기열 저장
+    - cron: '11 2,5,8 * * 0,6'
   workflow_dispatch:
     inputs:
       ignore_quiet_hours:
-        description: '야간 방해금지 시간대에도 즉시 발송'
+        description: '방해금지 시간/휴일에도 즉시 발송'
         required: false
         type: boolean
         default: true
@@ -63,7 +62,8 @@ jobs:
           echo "입찰공고·사전규격 통합 실행"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.ignore_quiet_hours }}" = "true" ]; then
             echo "IGNORE_QUIET_HOURS=1" >> "$GITHUB_ENV"
-            echo "수동 실행: 방해금지 시간대 우회 활성화"
+            echo "IGNORE_DND=1" >> "$GITHUB_ENV"
+            echo "수동 실행: 방해금지 우회 활성화"
           fi
 
       - name: Run Telegram Update Handler
@@ -89,7 +89,12 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/ config/
+          for f in data/state.json data/pending_g2b.json data/subscribers_prebid.json data/admins.json data/lh_prefs.json; do
+            if [ -f "$f" ]; then
+              git add "$f"
+            fi
+          done
+          git add config/
           git diff --staged --quiet || git commit -m "chore: update state and profiles [skip ci]"
           for i in 1 2 3; do
             git pull --rebase origin "${{ github.ref_name }}" && git push origin "HEAD:${{ github.ref_name }}" && exit 0

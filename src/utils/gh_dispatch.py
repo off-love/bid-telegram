@@ -9,20 +9,18 @@ import os
 
 import requests
 
-from src.utils.time_utils import is_quiet_hours, now_kst
+from src.utils.business_hours import is_business_time
+from src.utils.time_utils import now_kst
 
 logger = logging.getLogger("gh_dispatch")
 
 ACTIVE_RUN_STATUSES = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 DEFAULT_MIN_AGE_MINUTES = 45
-QUIET_CUTOFF_HM = (21, 55)
 
 
 def _is_dispatch_window(dt: datetime) -> bool:
-    """KST 08:00 ~ 21:55 사이만 보완 디스패치를 허용합니다."""
-    if is_quiet_hours(dt):
-        return False
-    return (dt.hour, dt.minute) <= QUIET_CUTOFF_HM
+    """영업일 업무시간(09:00~17:59 KST 등 설정 시간대)에만 보완 디스패치를 허용합니다."""
+    return is_business_time(dt)
 
 
 def _parse_gh_timestamp(value: str) -> datetime | None:

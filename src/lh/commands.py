@@ -34,6 +34,8 @@ from src.lh.state import (
     load_lh_state,
     set_lh_pref,
 )
+from src.storage.pending_queue import pending_items
+from src.utils.business_hours import get_dnd_reason, load_business_hours
 from src.utils.time_utils import KST, now_kst
 
 LH_USER_COMMANDS: frozenset[str] = frozenset({
@@ -202,6 +204,10 @@ def _cmd_lh_status(
     realtime_cnt = len(get_lh_recipients("realtime", prefs_path=prefs_path))
     briefing_cnt = len(get_lh_recipients("briefing", prefs_path=prefs_path))
     today_biz = "영업일" if is_business_day(now_dt.date(), extra_path=extra_holidays_path) else "휴무일"
+    biz_hours = load_business_hours()
+    dnd_reason = get_dnd_reason(now_dt, extra_holidays_path=extra_holidays_path)
+    dnd_status = f"방해금지 ({dnd_reason})" if dnd_reason else f"업무시간 ({biz_hours.label})"
+    lh_pending = len(pending_items("lh"))
 
     return "\n".join([
         "🏛️ <b>LH 지적확정측량 수집 상태</b>",
@@ -211,7 +217,8 @@ def _cmd_lh_status(
         f"추적 중: 공고 <b>{len(state.get('pans', {}))}건</b> / 공지 <b>{len(state.get('notices', {}))}건</b>",
         f"수신 대상: 실시간 <b>{realtime_cnt}명</b> / 브리핑 <b>{briefing_cnt}명</b>",
         f"마지막 브리핑: <code>{escape_html(_format_snapshot_time(state.get('last_briefing_at', '')))}</code>",
-        f"오늘({now_dt.strftime('%Y-%m-%d')}): <b>{today_biz}</b>",
+        f"오늘({now_dt.strftime('%Y-%m-%d')}): <b>{today_biz}</b> · {escape_html(dnd_status)}",
+        f"대기 알림: <b>{lh_pending}건</b>",
     ])
 
 
@@ -260,12 +267,13 @@ def _cmd_holiday(argument: str, extra_holidays_path: Path | None = None) -> str:
 def format_lh_report_lines(state_path: Path | None = None) -> list[str]:
     """기존 /report 출력 하단에 붙일 LH 요약 줄."""
     state = load_lh_state(state_path)
+    lh_pending = len(pending_items("lh"))
     return [
         "",
         "<b>LH 지적확정측량</b>",
         f"마지막 성공: <code>{escape_html(_format_snapshot_time(state.get('last_success', '')))}</code>",
         f"추적 중: 공고 <b>{len(state.get('pans', {}))}건</b> / 공지 <b>{len(state.get('notices', {}))}건</b>"
-        f" (연속실패 {int(state.get('consecutive_failures', 0))}회)",
+        f" (연속실패 {int(state.get('consecutive_failures', 0))}회, 대기 {lh_pending}건)",
     ]
 
 
@@ -322,7 +330,7 @@ def handle_lh_command(
 
     if normalized == "/briefing_on":
         changed = set_lh_pref(chat_id, "briefing", True, path=prefs_path)
-        msg = "✅ 평일(09:00 / 17:55) LH 정기 브리핑을 켰습니다." if changed else "이미 LH 정기 브리핑을 받고 있습니다."
+        msg = "✅ 평일(09:00 / 17:30) LH 정기 브리핑을 켰습니다." if changed else "이미 LH 정기 브리핑을 받고 있습니다."
         send_reply(chat_id, msg)
         return True
 

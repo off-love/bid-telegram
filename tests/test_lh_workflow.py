@@ -5,6 +5,7 @@ import yaml
 LH_CHECK_WORKFLOW = Path(".github/workflows/lh_check.yml")
 LH_BRIEFING_WORKFLOW = Path(".github/workflows/lh_briefing.yml")
 EXTRA_HOLIDAYS = Path("config/holidays_extra.yaml")
+BUSINESS_HOURS = Path("config/business_hours.yaml")
 
 
 def _load_yaml(path: Path) -> dict:
@@ -37,28 +38,39 @@ def test_lh_workflows_avoid_g2b_and_peak_minutes():
             assert token not in forbidden_minutes
 
 
-def test_lh_workflows_sync_before_run_and_only_commit_lh_state():
+def test_lh_workflows_sync_before_run_and_only_commit_lh_files():
     for path in (LH_CHECK_WORKFLOW, LH_BRIEFING_WORKFLOW):
         content = path.read_text(encoding="utf-8")
         assert "git pull --rebase" in content
         assert "git add data/lh_state.json" in content
+        assert "git add data/pending_lh.json" in content
         assert "data/state.json" not in content
+        assert "data/pending_g2b.json" not in content
 
 
-def test_extra_holidays_yaml_loads():
-    data = _load_yaml(EXTRA_HOLIDAYS)
-    assert isinstance(data["holidays"], dict)
-    assert isinstance(data["force_send"], list)
+def test_extra_holidays_and_business_hours_yaml_load():
+    extra = _load_yaml(EXTRA_HOLIDAYS)
+    assert isinstance(extra["holidays"], dict)
+    assert isinstance(extra["force_send"], list)
+
+    biz = _load_yaml(BUSINESS_HOURS)
+    assert biz["start"] == "09:00"
+    assert biz["end"] == "18:00"
 
 
-def test_lh_check_excludes_night_cron_and_briefing_passes_explicit_slots():
+def test_lh_check_and_briefing_schedule_and_two_phase_wait():
     check_wf = _load_yaml(LH_CHECK_WORKFLOW)
     check_on = check_wf.get("on") or check_wf.get(True)
-    for entry in check_on["schedule"]:
-        hour_field = entry["cron"].split()[1]
-        assert "12-21" not in hour_field
+    check_crons = [entry["cron"] for entry in check_on["schedule"]]
+    assert "23,53 0-8 * * 1-5" in check_crons
+    assert "4 0 * * 1-5" in check_crons
+    assert "38 8 * * 1-5" in check_crons
+    assert "23 11,14,17,20,23 * * *" in check_crons
+    assert "23 2,5,8 * * 0,6" in check_crons
 
     brief_content = LH_BRIEFING_WORKFLOW.read_text(encoding="utf-8")
     assert "--slot AM" in brief_content
     assert "--slot PM" in brief_content
-    assert "--with-briefing-catchup" in Path(".github/workflows/lh_check.yml").read_text(encoding="utf-8")
+    assert "--wait-only" in brief_content
+    assert "--force-send" in brief_content
+    assert "--with-briefing-catchup" in LH_CHECK_WORKFLOW.read_text(encoding="utf-8")

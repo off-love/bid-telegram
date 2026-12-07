@@ -169,7 +169,7 @@ def test_main_keeps_last_check_when_profile_failed(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "token")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "1001")
     monkeypatch.setenv("G2B_API_KEY", "api-key")
-    monkeypatch.setattr(main_module, "is_quiet_hours", lambda *args, **kwargs: False)
+    monkeypatch.setattr(main_module, "get_active_dnd_reason", lambda *args, **kwargs: None)
     monkeypatch.setattr(main_module, "load_profiles", lambda: ([profile], settings))
     monkeypatch.setattr(main_module, "load_state", lambda: state)
     monkeypatch.setattr(main_module, "cleanup_old_records", lambda current_state: 0)
@@ -218,7 +218,7 @@ def test_main_preserves_prebid_checkpoint_when_run_prebid_disabled(monkeypatch):
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "1001")
     monkeypatch.setenv("G2B_API_KEY", "api-key")
     monkeypatch.setenv("RUN_PREBID", "0")
-    monkeypatch.setattr(main_module, "is_quiet_hours", lambda *args, **kwargs: False)
+    monkeypatch.setattr(main_module, "get_active_dnd_reason", lambda *args, **kwargs: None)
     monkeypatch.setattr(main_module, "load_profiles", lambda: ([profile], settings))
     monkeypatch.setattr(main_module, "load_state", lambda: state)
     monkeypatch.setattr(main_module, "cleanup_old_records", lambda current_state: 0)
@@ -250,7 +250,7 @@ def test_main_updates_bid_checkpoint_independently_when_only_prebid_fails(monkey
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "1001")
     monkeypatch.setenv("G2B_API_KEY", "api-key")
     monkeypatch.delenv("RUN_PREBID", raising=False)
-    monkeypatch.setattr(main_module, "is_quiet_hours", lambda *args, **kwargs: False)
+    monkeypatch.setattr(main_module, "get_active_dnd_reason", lambda *args, **kwargs: None)
     monkeypatch.setattr(main_module, "load_profiles", lambda: ([profile], settings))
     monkeypatch.setattr(main_module, "load_state", lambda: state)
     monkeypatch.setattr(main_module, "cleanup_old_records", lambda current_state: 0)
@@ -272,25 +272,71 @@ def test_main_updates_bid_checkpoint_independently_when_only_prebid_fails(monkey
     assert state["last_check_bid"] != "2026-04-30T10:00:00+09:00"
 
 
-def test_main_defers_during_quiet_hours_and_respects_override(monkeypatch):
-    called = {"load": 0}
+def test_main_defers_during_dnd_and_delivers_in_business_hours(monkeypatch, tmp_path):
+    from src.storage import pending_queue
+
+    queue_path = tmp_path / "pending_g2b.json"
+    monkeypatch.setitem(pending_queue.DEFAULT_QUEUE_PATHS, "g2b", queue_path)
+
+    profile = _profile()
+    settings = _settings()
+    state = {
+        "last_check": "2026-12-07T17:30:00+09:00",
+        "notified_bids": {},
+        "notified_prebids": {},
+    }
+    sent = []
+
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "token")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "1001")
     monkeypatch.setenv("G2B_API_KEY", "api-key")
-    monkeypatch.delenv("IGNORE_QUIET_HOURS", raising=False)
-    monkeypatch.setattr(main_module, "is_quiet_hours", lambda *args, **kwargs: True)
+    monkeypatch.delenv("RUN_PREBID", raising=False)
+    monkeypatch.setattr(main_module, "load_profiles", lambda: ([profile], settings))
+    monkeypatch.setattr(main_module, "load_state", lambda: state)
+    monkeypatch.setattr(main_module, "save_state", lambda current_state: None)
+    monkeypatch.setattr(main_module, "cleanup_old_records", lambda current_state: 0)
+    monkeypatch.setattr(main_module, "_collect_subscribers", lambda: {"1001"})
     monkeypatch.setattr(
         main_module,
-        "load_profiles",
-        lambda: called.__setitem__("load", called["load"] + 1) or ([], _settings()),
+        "_send_to_subscribers",
+        lambda msg, subs: sent.append(msg) or (True, False),
     )
 
-    main_module.main()
-    assert called["load"] == 0
+    bid = BidNotice(
+        bid_ntce_no="R26BK99999999",
+        bid_ntce_ord="000",
+        bid_ntce_nm="야간 등록 지적확정측량 용역",
+        ntce_instt_nm="조달청",
+        dmin_instt_nm="테스트기관",
+        bid_ntce_dt="2026-12-07 22:30:00",
+        bid_clse_dt="2026-12-15 10:00:00",
+        presmpt_prce=100_000_000,
+        dtl_url="https://example.com/bid/1",
+        bid_type=BidType.SERVICE,
+    )
+    monkeypatch.setattr(main_module, "fetch_prebid_notices", lambda **kw: [])
+    monkeypatch.setattr(main_module, "fetch_bid_notices", lambda **kw: [bid])
 
-    monkeypatch.setenv("IGNORE_QUIET_HOURS", "1")
+    # 1. 방해금지 시간대: 발송 없이 pending_g2b.json 에 저장
+    monkeypatch.setattr(
+        main_module,
+        "get_active_dnd_reason",
+        lambda *args, **kwargs: "업무시간 외(업무시간 09:00~18:00)",
+    )
     main_module.main()
-    assert called["load"] == 1
+    assert sent == []
+    assert "R26BK99999999-000" in state["notified_bids"]
+    assert len(pending_queue.pending_items("g2b", path=queue_path)) == 1
+
+    # 2. 업무시간 전환: 대기열 발송 후 대기열 비움
+    monkeypatch.setattr(main_module, "fetch_bid_notices", lambda **kw: [])
+    monkeypatch.setattr(main_module, "get_active_dnd_reason", lambda *args, **kwargs: None)
+    main_module.main()
+    assert len(sent) == 2
+    assert "방해금지 시간 접수 알림" in sent[0]
+    assert "야간 등록" in sent[1]
+    assert "테스트기관" in sent[1]
+    assert pending_queue.pending_items("g2b", path=queue_path) == []
 
 
 def test_send_to_subscribers_cleans_blocked_ids_without_hard_failure(monkeypatch):

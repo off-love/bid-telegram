@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 import logging
 import os
+from pathlib import Path
 import sys
 import time
 
@@ -35,13 +36,13 @@ from src.storage.state_manager import (
     update_last_check_for,
     cleanup_old_records,
 )
+from src.storage.pending_queue import deliver_pending, enqueue
 from src.storage.subscriber_manager import load_subscribers, remove_subscriber
 from src.telegram_bot import send_message, broadcast_message
+from src.utils.business_hours import get_active_dnd_reason
 from src.utils.time_utils import (
     format_api_dt,
     get_incremental_query_range,
-    is_quiet_hours,
-    is_quiet_hours_disabled,
     now_kst,
 )
 
@@ -165,8 +166,13 @@ def process_profile(
     run_prebid: bool = True,
     prebid_query_begin: str | None = None,
     prebid_query_end: str | None = None,
+    defer_reason: str | None = None,
+    queue_path: Path | None = None,
 ) -> ProfileProcessResult:
-    """단일 프로필에 대해 사전규격 + 입찰공고를 조회하고 알림을 발송합니다."""
+    """단일 프로필에 대해 사전규격 + 입찰공고를 조회하고 알림을 발송합니다.
+
+    defer_reason이 지정되면(방해금지 시간대) 발송 대신 대기열에 저장합니다.
+    """
     result = ProfileProcessResult()
 
     logger.info("=" * 50)
@@ -245,6 +251,26 @@ def process_profile(
             new_bid.append(notice)
 
     logger.info("신규 공고: 사전규격 %d건, 입찰공고 %d건", len(new_prebid), len(new_bid))
+
+    if defer_reason:
+        for notice in new_prebid:
+            msg = format_prebid_notice(notice, profile.name, getattr(notice, "matched_keyword", ""))
+            enqueue("g2b", f"prebid:{notice.unique_key}", msg, reason=defer_reason, path=queue_path)
+            mark_notified(state, notice.unique_key, profile.name, "prebid")
+            result.prebid_count += 1
+        for notice in new_bid:
+            msg = format_bid_notice(notice, profile.name, getattr(notice, "matched_keyword", ""))
+            enqueue("g2b", f"bid:{notice.unique_key}", msg, reason=defer_reason, path=queue_path)
+            mark_notified(state, notice.unique_key, profile.name, "bid")
+            result.bid_count += 1
+        if new_prebid or new_bid:
+            logger.info(
+                "방해금지(%s): 사전규격 %d건, 입찰공고 %d건을 대기열에 저장했습니다.",
+                defer_reason,
+                len(new_prebid),
+                len(new_bid),
+            )
+        return result
 
     subscribers = _collect_subscribers()
 
@@ -335,9 +361,9 @@ def main():
                 "✅" if has_prebid_key else "❌",
                 "✅" if has_bid_key else "❌")
 
-    if not is_quiet_hours_disabled() and is_quiet_hours():
-        logger.info("방해금지 시간대(22:00~08:00 KST)이므로 알림을 보류하고 종료합니다. 오전 08:00 이후 자동 발송됩니다.")
-        return
+    defer_reason = get_active_dnd_reason()
+    if defer_reason:
+        logger.info("방해금지 모드(%s): 신규 공고는 대기열에 저장 후 업무시간에 발송합니다.", defer_reason)
 
     # 프로필 로드
     try:
@@ -354,6 +380,20 @@ def main():
     run_prebid = should_run_prebid()
     if not run_prebid:
         logger.info("사전규격은 이번 실행에서 건너뜁니다. RUN_PREBID=0")
+
+    had_failures = False
+
+    # 업무시간이면 방해금지 중 쌓인 대기 알림부터 발송
+    if not defer_reason:
+        subscribers = _collect_subscribers()
+        sent, pending_failed = deliver_pending(
+            "g2b", lambda message: _send_to_subscribers(message, subscribers)
+        )
+        if sent:
+            logger.info("방해금지 대기 알림 %d건 발송", sent)
+        if pending_failed:
+            logger.warning("일부 대기 알림 발송 실패 — 다음 실행에서 재시도합니다.")
+            had_failures = True
 
     # 상태 로드
     state = load_state()
@@ -382,7 +422,6 @@ def main():
     # 프로필별 처리
     total_prebid = 0
     total_bid = 0
-    had_failures = False
     bid_failed = False
     prebid_failed = False
 
@@ -397,6 +436,7 @@ def main():
                 run_prebid=run_prebid,
                 prebid_query_begin=prebid_begin,
                 prebid_query_end=prebid_end,
+                defer_reason=defer_reason,
             )
             total_prebid += profile_result.prebid_count
             total_bid += profile_result.bid_count
@@ -428,7 +468,12 @@ def main():
     save_state(state)
 
     logger.info("=" * 60)
-    logger.info("실행 완료: 사전규격 %d건, 입찰공고 %d건 알림 발송", total_prebid, total_bid)
+    logger.info(
+        "실행 완료: 사전규격 %d건, 입찰공고 %d건 %s",
+        total_prebid,
+        total_bid,
+        "대기열 저장" if defer_reason else "알림 발송",
+    )
     logger.info("=" * 60)
 
     if had_failures:
