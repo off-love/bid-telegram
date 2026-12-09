@@ -3,7 +3,7 @@
   "bootstrapped": true,
   "bootstrapped_at": "2026-11-29T16:57:37.948247+09:00",
   "last_success": "2026-12-09T16:44:49.281554+09:00",
-  "consecutive_failures": 0,
+  "consecutive_failures": 1,
   "failure_alert_sent": false,
   "pans": {
     "LR26102601": {
