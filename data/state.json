@@ -1,11 +1,6 @@
 {
-  "last_check": "2026-12-11T13:22:54.744042+09:00",
+  "last_check": "2026-12-11T23:56:57.798615+09:00",
   "notified_bids": {
-    "R26BK01823848-000": {
-      "notified_at": "2026-11-11T15:01:56.982650+09:00",
-      "profile": "지적측량 용역",
-      "notice_type": "bid"
-    },
     "R26BK01823848-001": {
       "notified_at": "2026-11-12T12:47:06.538330+09:00",
       "profile": "지적측량 용역",
@@ -280,14 +275,14 @@
       "notified_at": "2026-12-10T23:21:59.810419+09:00",
       "profile": "지적측량 용역",
       "notice_type": "bid"
+    },
+    "R26BK01897576-000": {
+      "notified_at": "2026-12-11T23:56:57.798544+09:00",
+      "profile": "지적측량 용역",
+      "notice_type": "bid"
     }
   },
   "notified_prebids": {
-    "R26BD00298343": {
-      "notified_at": "2026-11-11T15:01:53.879079+09:00",
-      "profile": "지적측량 용역",
-      "notice_type": "prebid"
-    },
     "R26BD00300542": {
       "notified_at": "2026-11-16T09:58:57.610062+09:00",
       "profile": "지적측량 용역",
@@ -372,10 +367,15 @@
       "notified_at": "2026-12-10T10:29:15.800473+09:00",
       "profile": "지적측량 용역",
       "notice_type": "prebid"
+    },
+    "R26BD00315293": {
+      "notified_at": "2026-12-11T23:56:57.797877+09:00",
+      "profile": "지적측량 용역",
+      "notice_type": "prebid"
     }
   },
   "telegram_offset": 908190087,
-  "telegram_offset_prebid": 908190124,
-  "last_check_bid": "2026-12-11T13:22:54.744042+09:00",
-  "last_check_prebid": "2026-12-11T13:22:54.744042+09:00"
+  "telegram_offset_prebid": 908190126,
+  "last_check_bid": "2026-12-11T23:56:57.798615+09:00",
+  "last_check_prebid": "2026-12-11T23:56:57.798615+09:00"
 }
