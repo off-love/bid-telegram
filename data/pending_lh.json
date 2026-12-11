@@ -1,11 +1,3 @@
 {
-  "items": [
-    {
-      "source": "lh",
-      "key": "status:LR26102601:09",
-      "message": "🔄 <b>[LH 상태변경]</b> 경산대임 공공주택지구 지적확정측량 용...\n🔢 <code>LR26102601</code> | 최종선정완료 → <b>결과게시</b>\n🏢 대구경북지역본부\n🔗 <a href='https://lcs.lh.or.kr/pan/selectPanListView.do'>공고목록 바로가기</a>",
-      "reason": "업무시간 외(업무시간 09:00~18:00)",
-      "queued_at": "2026-12-10T23:15:26.990323+09:00"
-    }
-  ]
+  "items": []
 }
