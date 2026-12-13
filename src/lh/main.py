@@ -63,12 +63,16 @@ logger = logging.getLogger("lh.main")
 
 OVERFLOW_ALERT_LIMIT = 10
 CONSECUTIVE_FAILURE_THRESHOLD = 6
-MAX_BRIEFING_WAIT_SECONDS = 90 * 60
+# GitHub Actions cron이 수 시간 일찍/늦게 실행되는 경우가 많아 조기 트리거 후 목표 시각까지 대기한다.
+MAX_BRIEFING_WAIT_SECONDS = 5 * 60 * 60 + 30 * 60
+# 오후 브리핑(17:30)은 업무 종료(18:00) 직전이라 cron 지연 시 방해금지로 누락되기 쉬워
+# 영업일 19:00 전까지는 방해금지와 무관하게 보완 발송을 허용한다.
+PM_BRIEFING_GRACE_END = (19, 0)
 BRIEFING_DELAY_MINUTES = 40
 
 BRIEFING_SLOTS: dict[str, tuple[int, int, str]] = {
-    "AM": (9, 0, "아침 브리핑"),
-    "PM": (17, 30, "오후 브리핑"),
+    "AM": (9, 0, "브리핑"),
+    "PM": (17, 30, "브리핑"),
 }
 
 # 브리핑 발송 가능 구간(KST). GitHub Actions cron 지연(수 시간)에도 당일 브리핑이 누락되지 않도록
@@ -90,6 +94,23 @@ def _due_briefing_slot(dt: datetime) -> str | None:
     if hm >= (am_h, am_m):
         return "AM"
     return None
+
+
+def _in_pm_grace(dt: datetime, extra_holidays_path: Path | None = None) -> bool:
+    """영업일 17:30~19:00 오후 브리핑 유예 구간 여부."""
+    pm_h, pm_m, _ = BRIEFING_SLOTS["PM"]
+    if not ((pm_h, pm_m) <= (dt.hour, dt.minute) < PM_BRIEFING_GRACE_END):
+        return False
+    return get_non_working_reason(dt.date(), extra_path=extra_holidays_path) is None
+
+
+def _briefing_blocked_by_dnd(
+    slot: str, dt: datetime, extra_holidays_path: Path | None = None
+) -> bool:
+    """브리핑 발송이 방해금지로 막히는지 판정 (PM 유예 구간은 허용)."""
+    if slot == "PM" and _in_pm_grace(dt, extra_holidays_path):
+        return False
+    return is_dnd_active(dt, extra_holidays_path=extra_holidays_path)
 
 
 @dataclass
@@ -391,11 +412,10 @@ def maybe_send_due_briefing(
         return False
 
     current = now_dt or now_kst()
-    if not force_send and is_dnd_active(current, extra_holidays_path=extra_holidays_path):
-        return False
-
     due_slot = _due_briefing_slot(current)
     if due_slot is None:
+        return False
+    if not force_send and _briefing_blocked_by_dnd(due_slot, current, extra_holidays_path):
         return False
 
     slot_key = f"{current.date().isoformat()}_{due_slot}"
@@ -463,7 +483,7 @@ def run_briefing(
                     MAX_BRIEFING_WAIT_SECONDS,
                 )
                 return False
-            if not force_send and is_dnd_active(target_dt, extra_holidays_path=extra_holidays_path):
+            if not force_send and _briefing_blocked_by_dnd(slot, target_dt, extra_holidays_path):
                 logger.info("목표 시각(%s)이 방해금지 시간이므로 브리핑을 건너뜁니다.", target_dt.strftime("%H:%M"))
                 return False
             logger.info("브리핑 목표 시각(%s)까지 %.0f초 대기합니다.", target_dt.strftime("%H:%M"), wait_sec)
@@ -473,7 +493,7 @@ def run_briefing(
         if wait_only:
             return False
 
-        if not force_send and is_dnd_active(current, extra_holidays_path=extra_holidays_path):
+        if not force_send and _briefing_blocked_by_dnd(slot, current, extra_holidays_path):
             logger.info(
                 "방해금지 시간대(%s)이므로 브리핑(%s)을 건너뜁니다.",
                 current.strftime("%H:%M"),
@@ -482,12 +502,12 @@ def run_briefing(
             return False
 
         if slot == "AM" and current >= _slot_target("PM", current):
-            logger.info("이미 오후 브리핑 시각 이후이므로 아침 브리핑(%s)을 건너뜁니다.", slot_key)
+            logger.info("이미 PM 브리핑 시각 이후이므로 AM 브리핑(%s)을 건너뜁니다.", slot_key)
             return False
     else:
         if wait_only:
             return False
-        if not force_send and is_dnd_active(current, extra_holidays_path=extra_holidays_path):
+        if not force_send and _briefing_blocked_by_dnd(slot, current, extra_holidays_path):
             logger.info(
                 "방해금지 시간대(%s)이므로 브리핑(%s)을 건너뜁니다.",
                 current.strftime("%H:%M"),

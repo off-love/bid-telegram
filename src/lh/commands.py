@@ -84,7 +84,7 @@ def _cmd_lh_recent(state: dict, now_dt: datetime, is_preview: bool = False) -> s
         )
 
     new_pans, new_notices = get_new_keys_since_last_briefing(state)
-    slot_label = "최근 현황" if not is_preview else ("아침 브리핑" if now_dt.hour < 13 else "오후 브리핑")
+    slot_label = "최근 현황" if not is_preview else "브리핑"
     body = format_lh_briefing(
         pans=pans,
         notices=notices,

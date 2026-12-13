@@ -176,7 +176,7 @@ def format_lh_briefing(
     if is_preview:
         header = f"🔍 <b>[미리보기] LH 지적확정측량 {escape_html(slot_label)}</b> ({date_label})"
     else:
-        icon = "☀️" if "아침" in slot_label or "오전" in slot_label else "🌆"
+        icon = "☀️" if now_dt.hour < 13 else "🌆"
         delay_tag = " (지연 발송)" if is_delayed else ""
         header = f"{icon} <b>LH 지적확정측량 {escape_html(slot_label)}</b> ({date_label}){delay_tag}"
 

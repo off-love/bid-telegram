@@ -78,7 +78,7 @@ def test_format_lh_briefing_limits_to_three_and_marks_new_and_urgent():
     msg = format_lh_briefing(
         pans=pans,
         notices=notices,
-        slot_label="아침 브리핑",
+        slot_label="브리핑",
         now_dt=now_dt,
         new_pan_keys={"LR1"},
         new_notice_keys={"1"},

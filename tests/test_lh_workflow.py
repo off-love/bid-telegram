@@ -74,3 +74,50 @@ def test_lh_check_and_briefing_schedule_and_two_phase_wait():
     assert "--wait-only" in brief_content
     assert "--force-send" in brief_content
     assert "--with-briefing-catchup" in LH_CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+
+def test_lh_briefing_early_triggers_cover_cron_delay():
+    brief_wf = _load_yaml(LH_BRIEFING_WORKFLOW)
+    brief_on = brief_wf.get("on") or brief_wf.get(True)
+    crons = [entry["cron"] for entry in brief_on["schedule"]]
+    assert "22 19,20,21,22,23 * * 0-4" in crons
+    assert "22 3,4,5,6,7,8 * * 1-5" in crons
+    assert brief_wf["jobs"]["send-lh-briefing"]["timeout-minutes"] >= 340
+
+
+def test_telegram_retries_on_server_error(monkeypatch):
+    import src.telegram_bot as tb
+
+    calls = []
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self._b = code, body
+
+        def json(self):
+            return self._b
+
+    seq = [R(502, {"ok": False}), R(200, {"ok": True, "result": {}})]
+    monkeypatch.setattr(tb.requests, "post", lambda *a, **k: calls.append(1) or seq.pop(0))
+    monkeypatch.setattr(tb.time, "sleep", lambda s: None)
+    data, err = tb._send_with_retry("u", {})
+    assert err is None and len(calls) == 2
+
+
+def test_telegram_html_parse_error_falls_back_to_plain(monkeypatch):
+    import src.telegram_bot as tb
+
+    payloads = []
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self._b = code, body
+
+        def json(self):
+            return self._b
+
+    seq = [R(400, {"ok": False, "description": "Bad Request: can't parse entities"}), R(200, {"ok": True})]
+    monkeypatch.setattr(tb.requests, "post", lambda url, json=None, **k: payloads.append(json) or seq.pop(0))
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "x")
+    assert tb.send_message("<b>A &amp; B</b>", chat_id="1") is True
+    assert payloads[-1]["text"] == "A & B" and "parse_mode" not in payloads[-1]

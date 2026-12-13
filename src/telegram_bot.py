@@ -89,14 +89,18 @@ def _split_text(text: str, max_length: int) -> list[str]:
 def _send_with_retry(
     url: str,
     payload: dict,
-    max_retries: int = 3,
+    max_retries: int = 5,
     throttle: AdaptiveThrottle | None = None,
 ) -> tuple[dict | None, str | None]:
-    """429 Rate Limit 자동 재시도"""
+    """429 Rate Limit·5xx 서버 오류·네트워크 오류 자동 재시도 (지수 백오프)."""
+    last_error = "Max retries exceeded"
     for attempt in range(max_retries):
         try:
-            resp = requests.post(url, json=payload, timeout=30)
-            data = resp.json()
+            resp = requests.post(url, json=payload, timeout=(10, 30))
+            try:
+                data = resp.json()
+            except ValueError:
+                data = {"ok": False, "description": f"HTTP {resp.status_code} (non-JSON)"}
 
             if data.get("ok"):
                 if throttle:
@@ -104,27 +108,46 @@ def _send_with_retry(
                 return data, None
 
             if resp.status_code == 429:
-                retry_after = data.get("parameters", {}).get("retry_after", 5)
+                retry_after = int(data.get("parameters", {}).get("retry_after", 5) or 5)
                 logger.warning(
                     "Rate limit! %d초 대기 후 재시도 (%d/%d)",
                     retry_after, attempt + 1, max_retries,
                 )
                 if throttle:
                     throttle.on_rate_limit(retry_after)
-                time.sleep(retry_after)
+                last_error = "429 Too Many Requests: max retries exceeded"
+                time.sleep(min(retry_after, 60))
+                continue
+
+            if resp.status_code >= 500:
+                last_error = data.get("description", f"HTTP {resp.status_code}")
+                logger.warning(
+                    "텔레그램 서버 오류 %d (시도 %d/%d)", resp.status_code, attempt + 1, max_retries
+                )
+                if attempt < max_retries - 1:
+                    time.sleep(min(2 ** attempt, 16))
                 continue
 
             return data, data.get("description", "Unknown error")
 
         except requests.RequestException as e:
             safe_error = _sanitize_error(e)
+            last_error = safe_error
             logger.error("텔레그램 API 호출 실패 (시도 %d/%d): %s", attempt + 1, max_retries, safe_error)
             if attempt < max_retries - 1:
-                time.sleep(2 ** attempt)
+                time.sleep(min(2 ** attempt, 16))
                 continue
             return None, safe_error
 
-    return None, "Max retries exceeded"
+    return None, last_error
+
+
+def _strip_html(text: str) -> str:
+    """HTML 파싱 실패 시 평문 재전송용으로 태그를 제거하고 엔티티를 복원한다."""
+    import html as _html
+    import re as _re
+
+    return _html.unescape(_re.sub(r"<[^>]+>", "", text))
 
 
 # ─── 단일 메시지 전송 ─────────────────────────────────────────
@@ -163,6 +186,17 @@ def send_message(
 
     if error and "message is too long" in error.lower():
         return _send_long_message(text, parse_mode, chat_id, mode=mode)
+
+    if error and parse_mode and "can't parse entities" in error.lower():
+        logger.warning("HTML 파싱 오류로 평문 재전송을 시도합니다.")
+        plain = dict(payload)
+        plain.pop("parse_mode", None)
+        plain["text"] = _strip_html(text)
+        data, error = _send_with_retry(url, plain)
+        if error is None:
+            logger.info("텔레그램 평문 재전송 성공")
+            return True
+        logger.error("텔레그램 평문 재전송 실패: %s", error)
 
     return False
 
