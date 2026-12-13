@@ -65,9 +65,8 @@ OVERFLOW_ALERT_LIMIT = 10
 CONSECUTIVE_FAILURE_THRESHOLD = 6
 # GitHub Actions cron이 수 시간 일찍/늦게 실행되는 경우가 많아 조기 트리거 후 목표 시각까지 대기한다.
 MAX_BRIEFING_WAIT_SECONDS = 5 * 60 * 60 + 30 * 60
-# 오후 브리핑(17:30)은 업무 종료(18:00) 직전이라 cron 지연 시 방해금지로 누락되기 쉬워
-# 영업일 19:00 전까지는 방해금지와 무관하게 보완 발송을 허용한다.
-PM_BRIEFING_GRACE_END = (19, 0)
+# 오후 브리핑은 업무시간(18:00 이전)에만 발송한다. 업무시간 외 발송(유예)은 하지 않는다.
+PM_BRIEFING_GRACE_END = (17, 30)
 BRIEFING_DELAY_MINUTES = 40
 
 BRIEFING_SLOTS: dict[str, tuple[int, int, str]] = {

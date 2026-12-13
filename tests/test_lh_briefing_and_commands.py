@@ -92,11 +92,11 @@ def test_briefing_skips_delayed_and_early_out_of_window_runs(monkeypatch, tmp_pa
     monkeypatch.setattr(lh_main, "fetch_notices", lambda **kw: _sample_notices())
     monkeypatch.setattr(lh_main, "send_message", lambda msg, **kw: sent.append(msg) or True)
 
-    # 최대 대기(5.5h) 초과 조기 실행 (AM 03:00, PM 11:30), PM 유예(~19:00) 이후 지연(19:05) 모두 건너뜀
+    # 최대 대기(5.5h) 초과 조기 실행 (AM 03:00, PM 11:30), 업무시간 외 지연(18:05) 모두 건너뜀
     for slot, dt in [
         ("AM", datetime(2026, 12, 3, 3, 0, tzinfo=KST)),
         ("PM", datetime(2026, 11, 30, 11, 30, tzinfo=KST)),
-        ("PM", datetime(2026, 12, 7, 19, 5, tzinfo=KST)),
+        ("PM", datetime(2026, 12, 7, 18, 5, tzinfo=KST)),
     ]:
         ok = lh_main.run_briefing(
             slot_arg=slot,
@@ -282,14 +282,14 @@ def test_briefing_long_wait_only_and_2026_12_07_recovery_scenarios(monkeypatch, 
     assert "LH 지적확정측량 브리핑" in sent[-1]
     assert "2026-12-07_PM" in state_pm["briefings_sent"]
 
-    # 5. 18:05 PM 유예 구간에는 보완 발송 허용, 19:05 이후 방해금지로 차단
+    # 5. 17:55 업무시간 내 보완 발송 허용, 18:05 이후 방해금지로 차단
     state_grace = load_lh_state(state_path)
     state_grace["briefings_sent"].pop("2026-12-07_PM", None)
     assert (
         lh_main.maybe_send_due_briefing(
             state_grace,
             check_res,
-            now_dt=datetime(2026, 12, 7, 18, 5, tzinfo=KST),
+            now_dt=datetime(2026, 12, 7, 17, 55, tzinfo=KST),
             state_path=state_path,
             prefs_path=prefs_path,
             extra_holidays_path=extra_path,
@@ -302,7 +302,7 @@ def test_briefing_long_wait_only_and_2026_12_07_recovery_scenarios(monkeypatch, 
         lh_main.maybe_send_due_briefing(
             state_dnd,
             check_res,
-            now_dt=datetime(2026, 12, 7, 19, 5, tzinfo=KST),
+            now_dt=datetime(2026, 12, 7, 18, 5, tzinfo=KST),
             state_path=state_path,
             prefs_path=prefs_path,
             extra_holidays_path=extra_path,
