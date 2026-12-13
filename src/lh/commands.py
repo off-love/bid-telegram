@@ -330,7 +330,7 @@ def handle_lh_command(
 
     if normalized == "/briefing_on":
         changed = set_lh_pref(chat_id, "briefing", True, path=prefs_path)
-        msg = "✅ 평일(09:00 / 17:30) LH 정기 브리핑을 켰습니다." if changed else "이미 LH 정기 브리핑을 받고 있습니다."
+        msg = "✅ 평일(09:00 / 16:00) LH 정기 브리핑을 켰습니다." if changed else "이미 LH 정기 브리핑을 받고 있습니다."
         send_reply(chat_id, msg)
         return True
 

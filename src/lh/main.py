@@ -65,17 +65,16 @@ OVERFLOW_ALERT_LIMIT = 10
 CONSECUTIVE_FAILURE_THRESHOLD = 6
 # GitHub Actions cron이 수 시간 일찍/늦게 실행되는 경우가 많아 조기 트리거 후 목표 시각까지 대기한다.
 MAX_BRIEFING_WAIT_SECONDS = 5 * 60 * 60 + 30 * 60
-# 오후 브리핑은 업무시간(18:00 이전)에만 발송한다. 업무시간 외 발송(유예)은 하지 않는다.
-PM_BRIEFING_GRACE_END = (17, 30)
 BRIEFING_DELAY_MINUTES = 40
 
 BRIEFING_SLOTS: dict[str, tuple[int, int, str]] = {
     "AM": (9, 0, "브리핑"),
-    "PM": (17, 30, "브리핑"),
+    "PM": (16, 0, "브리핑"),
 }
 
 # 브리핑 발송 가능 구간(KST). GitHub Actions cron 지연(수 시간)에도 당일 브리핑이 누락되지 않도록
-# AM은 09:00~17:29 전체, PM은 17:30 이후(업무시간 내) 보완 발송한다. 업무시간 외에는 방해금지로 차단된다.
+# AM은 09:00~15:59, PM은 16:00~17:59(업무시간 내, 2시간 창)에 보완 발송한다.
+# 업무시간 외에는 방해금지로 차단되며 브리핑은 18:00 이후 발송하지 않는다.
 
 
 def _slot_target(slot: str, dt: datetime) -> datetime:
@@ -95,20 +94,10 @@ def _due_briefing_slot(dt: datetime) -> str | None:
     return None
 
 
-def _in_pm_grace(dt: datetime, extra_holidays_path: Path | None = None) -> bool:
-    """영업일 17:30~19:00 오후 브리핑 유예 구간 여부."""
-    pm_h, pm_m, _ = BRIEFING_SLOTS["PM"]
-    if not ((pm_h, pm_m) <= (dt.hour, dt.minute) < PM_BRIEFING_GRACE_END):
-        return False
-    return get_non_working_reason(dt.date(), extra_path=extra_holidays_path) is None
-
-
 def _briefing_blocked_by_dnd(
     slot: str, dt: datetime, extra_holidays_path: Path | None = None
 ) -> bool:
-    """브리핑 발송이 방해금지로 막히는지 판정 (PM 유예 구간은 허용)."""
-    if slot == "PM" and _in_pm_grace(dt, extra_holidays_path):
-        return False
+    """브리핑 발송이 방해금지(업무시간 외·휴일)로 막히는지 판정."""
     return is_dnd_active(dt, extra_holidays_path=extra_holidays_path)
 
 
@@ -450,7 +439,7 @@ def run_briefing(
     extra_holidays_path: Path | None = None,
     queue_path: Path | None = None,
 ) -> bool:
-    """평일(공휴일 제외) 09:00 / 17:30 정기 브리핑을 발송한다.
+    """평일(공휴일 제외) 09:00 / 16:00 정기 브리핑을 발송한다.
 
     Returns:
         브리핑을 실제로 발송했으면 True, 휴일·중복 등으로 건너뛰었으면 False.

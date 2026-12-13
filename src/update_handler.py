@@ -145,7 +145,7 @@ def _send_help(chat_id: str) -> None:
         "/lh_notice [n] - 최근 공지 목록 (기본 5건)",
         "/lh_result [키워드] - 선정 결과 공지 검색",
         "/lh_on / /lh_off - LH 실시간 알림 켜기/끄기",
-        "/briefing_on / /briefing_off - 평일 09:00·17:30 브리핑 켜기/끄기",
+        "/briefing_on / /briefing_off - 평일 09:00·16:00 브리핑 켜기/끄기",
     ]
 
     if is_admin(chat_id):
@@ -280,7 +280,7 @@ def _handle_command(chat_id: str, text: str, mode: str = "prebid") -> None:
         _send_reply(chat_id,
             "안녕하세요! 🏗️ <b>나라장터 · LH 입찰 알림 봇</b>입니다.\n\n"
             "• 나라장터: 영업일 업무시간(09:00~18:00) 30분마다 알림을 보냅니다.\n"
-            "• LH 지적확정측량: 새 공고·공지 알림 및 영업일(09:00 / 17:30) 브리핑을 보냅니다.\n"
+            "• LH 지적확정측량: 새 공고·공지 알림 및 영업일(09:00 / 16:00) 브리핑을 보냅니다.\n"
             "• 휴일·업무시간 외에는 방해금지 모드로 대기열에 저장했다가 업무시간에 전달합니다.\n\n"
             "<b>명령어:</b>\n"
             "/subscribe - 알림 구독\n"

@@ -92,10 +92,10 @@ def test_briefing_skips_delayed_and_early_out_of_window_runs(monkeypatch, tmp_pa
     monkeypatch.setattr(lh_main, "fetch_notices", lambda **kw: _sample_notices())
     monkeypatch.setattr(lh_main, "send_message", lambda msg, **kw: sent.append(msg) or True)
 
-    # 최대 대기(5.5h) 초과 조기 실행 (AM 03:00, PM 11:30), 업무시간 외 지연(18:05) 모두 건너뜀
+    # 최대 대기(5.5h) 초과 조기 실행 (AM 03:00, PM 10:00), 업무시간 외 지연(18:05) 모두 건너뜀
     for slot, dt in [
         ("AM", datetime(2026, 12, 3, 3, 0, tzinfo=KST)),
-        ("PM", datetime(2026, 11, 30, 11, 30, tzinfo=KST)),
+        ("PM", datetime(2026, 11, 30, 10, 0, tzinfo=KST)),
         ("PM", datetime(2026, 12, 7, 18, 5, tzinfo=KST)),
     ]:
         ok = lh_main.run_briefing(
@@ -128,11 +128,11 @@ def test_briefing_friday_pm_includes_weekly_stats(monkeypatch, tmp_path):
     bootstrap_state(state, _sample_pans()[1:], _sample_notices()[1:], "2026-12-02T10:00:00+09:00")
     save_lh_state(state, state_path)
 
-    # 금요일 17:30 PM 브리핑 실행 시 LR3(신규1), 35(신규1) 반영
+    # 금요일 16:00 PM 브리핑 실행 시 LR3(신규1), 35(신규1) 반영
     ok_pm = lh_main.run_briefing(
         slot_arg="PM",
         no_wait=True,
-        now_fn=lambda: datetime(2026, 12, 4, 17, 30, tzinfo=KST),
+        now_fn=lambda: datetime(2026, 12, 4, 16, 0, tzinfo=KST),
         state_path=state_path,
         prefs_path=prefs_path,
         extra_holidays_path=extra_path,
@@ -253,11 +253,11 @@ def test_briefing_long_wait_only_and_2026_12_07_recovery_scenarios(monkeypatch, 
     assert "지연 발송" in sent[-1]
     assert "2026-12-07_AM" in load_lh_state(state_path)["briefings_sent"]
 
-    # 3. 17:40에 AM 슬롯 실행 시 이미 PM 시각이므로 건너뜀
+    # 3. 16:10에 AM 슬롯 실행 시 이미 PM 시각이므로 건너뜀
     assert (
         lh_main.run_briefing(
             slot_arg="AM",
-            now_fn=lambda: datetime(2026, 12, 7, 17, 40, tzinfo=KST),
+            now_fn=lambda: datetime(2026, 12, 7, 16, 10, tzinfo=KST),
             state_path=state_path,
             prefs_path=prefs_path,
             extra_holidays_path=extra_path,
@@ -265,14 +265,14 @@ def test_briefing_long_wait_only_and_2026_12_07_recovery_scenarios(monkeypatch, 
         is False
     )
 
-    # 4. 17:39 수시 체크 보완 발송으로 PM 브리핑 발송
+    # 4. 16:39 수시 체크 보완 발송으로 PM 브리핑 발송
     state_pm = load_lh_state(state_path)
     check_res = lh_main.CheckResult(pans=_sample_pans(), notices=_sample_notices())
     assert (
         lh_main.maybe_send_due_briefing(
             state_pm,
             check_res,
-            now_dt=datetime(2026, 12, 7, 17, 39, tzinfo=KST),
+            now_dt=datetime(2026, 12, 7, 16, 39, tzinfo=KST),
             state_path=state_path,
             prefs_path=prefs_path,
             extra_holidays_path=extra_path,

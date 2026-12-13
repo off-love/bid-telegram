@@ -64,7 +64,8 @@ def test_lh_check_and_briefing_schedule_and_two_phase_wait():
     check_crons = [entry["cron"] for entry in check_on["schedule"]]
     assert "23,53 0-8 * * 1-5" in check_crons
     assert "4 0 * * 1-5" in check_crons
-    assert "38 8 * * 1-5" in check_crons
+    assert "8,38,48 8 * * 1-5" in check_crons
+    assert "4,38 7 * * 1-5" in check_crons
     assert "23 11,14,17,20,23 * * *" in check_crons
     assert "23 2,5,8 * * 0,6" in check_crons
 
@@ -81,7 +82,8 @@ def test_lh_briefing_early_triggers_cover_cron_delay():
     brief_on = brief_wf.get("on") or brief_wf.get(True)
     crons = [entry["cron"] for entry in brief_on["schedule"]]
     assert "22 19,20,21,22,23 * * 0-4" in crons
-    assert "22 3,4,5,6,7,8 * * 1-5" in crons
+    assert "22 2,3,4,5,6,7,8 * * 1-5" in crons
+    assert "52 1 * * 1-5" in crons
     assert brief_wf["jobs"]["send-lh-briefing"]["timeout-minutes"] >= 340
 
 
