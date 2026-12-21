@@ -2,7 +2,7 @@
   "schema_version": 1,
   "bootstrapped": true,
   "bootstrapped_at": "2026-11-29T16:57:37.948247+09:00",
-  "last_success": "2026-12-21T13:20:51.945246+09:00",
+  "last_success": "2026-12-21T13:50:52.484522+09:00",
   "consecutive_failures": 0,
   "failure_alert_sent": false,
   "pans": {
@@ -225,6 +225,16 @@
       "first_seen": "2026-11-29T16:57:37.948247+09:00",
       "status_changed_at": "2026-11-29T16:57:37.948247+09:00",
       "from_bootstrap": true
+    },
+    "LR26122101": {
+      "name": "동부대로(시도10호선) 외 1개 도로...",
+      "status": "01",
+      "status_nm": "접수대기중",
+      "st_dt": "2026-12-22",
+      "ed_dt": "2027-01-08",
+      "hdq": "경기남부지역본부",
+      "first_seen": "2026-12-21T13:50:52.484522+09:00",
+      "status_changed_at": "2026-12-21T13:50:52.484522+09:00"
     }
   },
   "notices": {
@@ -350,8 +360,19 @@
     }
   },
   "snapshot": {
-    "captured_at": "2026-12-21T13:20:51.945246+09:00",
+    "captured_at": "2026-12-21T13:50:52.484522+09:00",
     "pans": [
+      {
+        "lrePanNo": "LR26122101",
+        "panNm": "동부대로(시도10호선) 외 1개 도로...",
+        "panStDt": "2026-12-22",
+        "panEdDt": "2027-01-08",
+        "araHdqNm": "경기남부지역본부",
+        "depNm": "단지조성2팀",
+        "rpsbEmpnm": "강다영",
+        "lrePanPgrsSsCd": "01",
+        "lrePanPgrsSsNm": "접수대기중"
+      },
       {
         "lrePanNo": "LR26102601",
         "panNm": "경산대임 공공주택지구 지적확정측량 용...",
@@ -558,17 +579,6 @@
         "araHdqNm": "충북지역본부",
         "depNm": "단지사업팀",
         "rpsbEmpnm": "추연대",
-        "lrePanPgrsSsCd": "09",
-        "lrePanPgrsSsNm": "결과게시"
-      },
-      {
-        "lrePanNo": "LR25040401",
-        "panNm": "하남감일지구 주변도로 건설공사 지적확...",
-        "panStDt": "2025-04-07",
-        "panEdDt": "2025-04-18",
-        "araHdqNm": "경기북부지역본부",
-        "depNm": "단지조성3팀",
-        "rpsbEmpnm": "김정웅",
         "lrePanPgrsSsCd": "09",
         "lrePanPgrsSsNm": "결과게시"
       }
