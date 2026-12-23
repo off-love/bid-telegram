@@ -505,7 +505,7 @@ def run_briefing(
 
     is_delayed = (current - target_dt) > timedelta(minutes=BRIEFING_DELAY_MINUTES)
 
-    # 브리핑 직전 최신 데이터 수집 (신규 건은 실시간 알림과 함께 브리핑 🆕 표시에 반영)
+    # 브리핑 직전 최신 데이터 수집 (신규 건은 실시간 알림과 함께 브리핑 [NEW] 표시에 반영)
     try:
         check_res = run_check(
             state,

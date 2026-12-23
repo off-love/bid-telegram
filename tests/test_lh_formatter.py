@@ -89,10 +89,10 @@ def test_format_lh_briefing_limits_to_three_and_marks_new_and_urgent():
 
     assert "(지연 발송)" in msg
     assert "마감 임박 접수 공고" in msg
-    assert "1. 🆕 공고1" in msg
+    assert "1. 🔴 <b>[NEW]</b> <b><u>공고1</u></b>" in msg
     assert "공고3" in msg
     assert "공고4" not in msg
-    assert "1. 🆕 <a" in msg
+    assert "1. 🔴 <b>[NEW]</b> <b><u><a" in msg
     assert "공지3" in msg
     assert "공지4" not in msg
     assert "이번 주 요약" in msg

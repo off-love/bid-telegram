@@ -154,6 +154,16 @@ def format_lh_overflow_summary(
     ])
 
 
+NEW_BADGE = "🔴 <b>[NEW]</b> "
+
+
+def _highlight_new(text_html: str, is_new: bool) -> str:
+    """신규 게시물은 [NEW] 배지 + 굵게 + 밑줄로 강조한다."""
+    if not is_new:
+        return text_html
+    return f"{NEW_BADGE}<b><u>{text_html}</u></b>"
+
+
 def format_lh_briefing(
     pans: list[LhPan],
     notices: list[LhNotice],
@@ -205,11 +215,12 @@ def format_lh_briefing(
         lines.append("  • 조회된 공고가 없습니다.")
     else:
         for idx, pan in enumerate(top_pans, start=1):
-            badge = "🆕 " if pan.lre_pan_no in new_pan_keys else ""
+            is_new = pan.lre_pan_no in new_pan_keys
+            title = _highlight_new(escape_html(pan.pan_nm), is_new)
             d_label, delta = calc_lh_d_day(pan.pan_ed_dt, today=today)
             d_part = f" ({d_label})" if d_label and delta is not None and delta >= 0 and pan.status_cd in OPEN_STATUS_CODES else ""
             lines.append(
-                f"{idx}. {badge}{escape_html(pan.pan_nm)} | "
+                f"{idx}. {title} | "
                 f"<b>{escape_html(pan.status_nm)}</b> | ~{_short_date(pan.pan_ed_dt)}{d_part}"
             )
 
@@ -220,9 +231,10 @@ def format_lh_briefing(
         lines.append("  • 조회된 공지사항이 없습니다.")
     else:
         for idx, notice in enumerate(top_notices, start=1):
-            badge = "🆕 " if notice.annc_fcts_sn in new_notice_keys else ""
+            is_new = notice.annc_fcts_sn in new_notice_keys
+            link = f"<a href='{notice.detail_url}'>{escape_html(notice.annc_fcts_tl)}</a>"
             lines.append(
-                f"{idx}. {badge}<a href='{notice.detail_url}'>{escape_html(notice.annc_fcts_tl)}</a> "
+                f"{idx}. {_highlight_new(link, is_new)} "
                 f"({_short_date(notice.annc_upd_dttm)})"
             )
 
