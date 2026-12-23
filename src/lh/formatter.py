@@ -154,7 +154,7 @@ def format_lh_overflow_summary(
     ])
 
 
-NEW_BADGE = "🔴 <b>[NEW]</b> "
+NEW_BADGE = "🔥<b>[NEW]</b> "
 
 
 def _highlight_new(text_html: str, is_new: bool) -> str:
