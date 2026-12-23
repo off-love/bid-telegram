@@ -2,7 +2,7 @@ from datetime import datetime
 
 from src import update_handler
 from src.lh import main as lh_main
-from src.lh.commands import handle_lh_command
+from src.lh.commands import handle_lh_command, is_lh_command
 from src.lh.models import LhNotice, LhPan
 from src.lh.state import bootstrap_state, load_lh_state, save_lh_state
 from src.utils.time_utils import KST
@@ -341,22 +341,9 @@ def test_lh_commands_and_admin_guard(tmp_path):
     handle_lh_command("200", "/lh", "", **kwargs)
     assert "인천계양3 공고" in replies[-1][1]
 
-    handle_lh_command("200", "/lh_open", "", **kwargs)
-    assert "접수대기·접수중 공고 (1건)" in replies[-1][1]
-    assert "LR3" in replies[-1][1]
-
-    handle_lh_command("200", "/lh_notice", "2", **kwargs)
-    assert "최근 공지사항 (2건)" in replies[-1][1]
-    assert "시흥하중" not in replies[-1][1]
-
-    handle_lh_command("200", "/lh_result", "계양", **kwargs)
-    assert "한양(60%)" in replies[-1][1]
-
-    handle_lh_command("200", "/lh_off", "", **kwargs)
-    assert "실시간 알림을 껐습니다" in replies[-1][1]
-
-    handle_lh_command("200", "/briefing_off", "", **kwargs)
-    assert "정기 브리핑을 껐습니다" in replies[-1][1]
+    # 제거된 명령어는 처리되지 않음
+    for removed in ("/lh_open", "/lh_notice", "/lh_result", "/lh_on", "/lh_off", "/briefing_on", "/briefing_off"):
+        assert is_lh_command(removed) is False
 
     # 일반 사용자는 관리자 명령 차단
     handle_lh_command("200", "/lh_status", "", **kwargs)
@@ -388,5 +375,6 @@ def test_update_handler_routes_lh_commands_safely(monkeypatch):
 
     # /help 에 LH 명령 포함 확인
     update_handler._handle_command("200", "/help")
-    assert "/lh_open" in replies[-1]
-    assert "/briefing_off" in replies[-1]
+    assert "/lh - " in replies[-1]
+    assert "/lh_open" not in replies[-1]
+    assert "/briefing_off" not in replies[-1]
