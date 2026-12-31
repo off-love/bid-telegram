@@ -2,7 +2,7 @@
   "schema_version": 1,
   "bootstrapped": true,
   "bootstrapped_at": "2026-11-29T16:57:37.948247+09:00",
-  "last_success": "2027-01-01T00:13:12.466068+09:00",
+  "last_success": "2027-01-01T01:17:56.991954+09:00",
   "consecutive_failures": 0,
   "failure_alert_sent": false,
   "pans": {
@@ -360,7 +360,7 @@
     }
   },
   "snapshot": {
-    "captured_at": "2027-01-01T00:13:12.466068+09:00",
+    "captured_at": "2027-01-01T01:17:56.991954+09:00",
     "pans": [
       {
         "lrePanNo": "LR26122101",
